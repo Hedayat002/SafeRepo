@@ -1,0 +1,17 @@
+# Hosted-runner fixture only. No ports are published and MongoDB uses tmpfs.
+services:
+  caddy:
+    container_name: "${COMPOSE_PROJECT_NAME}-caddy"
+    ports: !reset []
+  web:
+    container_name: "${COMPOSE_PROJECT_NAME}-web"
+  worker:
+    container_name: "${COMPOSE_PROJECT_NAME}-worker"
+  docker-proxy:
+    container_name: "${COMPOSE_PROJECT_NAME}-docker-proxy"
+  mongo:
+    container_name: "${COMPOSE_PROJECT_NAME}-mongo"
+    volumes: !reset []
+    tmpfs:
+      - /data/db
+      - /data/configdb

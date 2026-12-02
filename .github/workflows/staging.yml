@@ -1,0 +1,87 @@
+name: Disposable Docker staging
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  staging:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       startsWith(github.head_ref, 'phase10/'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CADDY_SITE_ADDRESS: ':8080'
+      SAFEREPO_INGRESS_TOKEN: '1111111111111111111111111111111111111111111111111111111111111111'
+      GITHUB_TOKEN_ACTIVE_KEY_ID: fixture
+      GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+      MONGODB_URI: mongodb://staging-app:staging-app-password@mongo:27017/saferepo?authSource=saferepo
+      SAFEREPO_MONGO_ROOT_USER: staging-root
+      SAFEREPO_MONGO_ROOT_PASSWORD: staging-root-password
+      SAFEREPO_MONGO_APP_USER: staging-app
+      SAFEREPO_MONGO_APP_PASSWORD: staging-app-password
+      NEXT_PUBLIC_APP_URL: http://caddy:8080
+      ALLOWED_ORIGINS: http://caddy:8080
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Allocate a fresh Compose namespace
+        run: printf 'COMPOSE_PROJECT_NAME=saferepo-staging-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+
+      - name: Run the staging smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          compose() {
+            docker compose --env-file /dev/null -f docker-compose.prod.yml -f tests/staging/compose.override.yml --profile embedded-mongo "$@"
+          }
+
+          compose config --quiet
+          compose build web worker worker-egress mongo
+          docker build --file apps/web/Dockerfile.semgrep --tag saferepo-semgrep:1.100.0-rules1 .
+          docker pull aquasec/trivy:0.59.1
+          docker pull zricethezav/gitleaks:v8.24.0
+          compose create --no-build
+
+          docker run --rm --mount "type=volume,src=${COMPOSE_PROJECT_NAME}_saferepo_trivy_db,dst=/cache/db" \
+            aquasec/trivy:0.59.1 image --download-db-only --timeout 5m --cache-dir /cache \
+            --db-repository ghcr.io/aquasecurity/trivy-db:2
+
+          compose up --no-build -d --wait --wait-timeout 120 mongo web caddy
+          compose exec -T web node -e '
+            const verify = async () => {
+              for (const target of ["http://127.0.0.1:3000", "http://caddy:8080"]) {
+                const response = await fetch(target + "/api/health", {signal: AbortSignal.timeout(10000)});
+                const health = await response.json();
+                if (!response.ok || health.status !== "ok" || health.db !== "connected") {
+                  throw new Error("Unhealthy web or ingress");
+                }
+              }
+            };
+            verify().catch(error => { console.error(error.message); process.exitCode = 1; });
+          '
+
+          compose exec -T -e SAFEREPO_FIXTURE_ACTION=seed mongo mongosh --nodb --quiet --file /dev/stdin < tests/staging/queue-fixture.js
+          compose up --no-build -d --wait --wait-timeout 90 worker
+          compose exec -T -e SAFEREPO_FIXTURE_ACTION=verify mongo mongosh --nodb --quiet --file /dev/stdin < tests/staging/queue-fixture.js
+          compose exec -T worker sh -ec 'test -z "$(ls -A /tmp/saferepo-workspaces)"'
+
+      - name: Tear down the disposable staging project
+        if: always() && env.COMPOSE_PROJECT_NAME != ''
+        shell: bash
+        run: |
+          case "$COMPOSE_PROJECT_NAME" in
+            "saferepo-staging-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+              docker compose --env-file /dev/null -f docker-compose.prod.yml -f tests/staging/compose.override.yml \
+                --profile embedded-mongo down --volumes
+              ;;
+            *) exit 1 ;;
+          esac
