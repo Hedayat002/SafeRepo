@@ -4,6 +4,8 @@
 
 ## Overview
 
+The [security recovery tracker](SECURITY_RECOVERY.md) records current remediation and validation independently of the product milestones below. Phase 10 host provisioning and cohort execution require separate review after recovery.
+
 | Phase | Goal | Status |
 |-------|------|--------|
 | Phase 00 | Project Definition and Architecture | Completed |
@@ -62,8 +64,7 @@
 
 - Trivy integration
 - OSV API integration
-- npm audit integration
-- pip-audit integration (where applicable)
+- Repository-level npm audit and pip-audit are deferred under FR-10.
 - Normalize dependency findings
 
 ---

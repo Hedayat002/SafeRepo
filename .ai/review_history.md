@@ -1,5 +1,9 @@
 # Review History
 
+### 2026-12-02 — Security recovery
+
+Parallel source reviews identified discrepancies in the previous deployment and test instructions. Runtime results and outstanding approvals are listed in [the recovery tracker](../docs/SECURITY_RECOVERY.md). Prior approvals below apply to their historical checkpoints.
+
 ---
 
 ### 2026-09-17 — Phase 09 Step 9 Review: Full Quality Gates & Regression Verification

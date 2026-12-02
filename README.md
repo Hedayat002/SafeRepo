@@ -15,7 +15,7 @@ SafeRepo is an open-source security analysis platform designed to help developer
 Instead of running scattered CLI tools and interpreting raw scanner output, SafeRepo provides a unified security dashboard with actionable findings across multiple dimensions:
 
 - **Static code analysis** (Semgrep)
-- **Dependency vulnerabilities** (Trivy, OSV API, npm audit, pip-audit)
+- **Dependency vulnerabilities** (Trivy and OSV API)
 - **Exposed secrets** (Gitleaks)
 
 ---
@@ -51,7 +51,7 @@ User → Authenticate (GitHub) → Select Repository → Request Scan
 - **GitHub Integration** — Connect GitHub account, browse accessible repositories
 - **Safe Repository Acquisition** — Clone untrusted repos with depth/size limits
 - **Isolated Scanning** — Docker containers with no network, resource limits, timeouts
-- **Multiple Scanners** — Semgrep, Trivy, Gitleaks, OSV API, npm audit, pip-audit
+- **Multiple Scanners** — Semgrep, Trivy, Gitleaks, and OSV API. Repository-level npm audit and pip-audit are deferred.
 - **Normalized Findings** — Unified schema with severity, category, remediation
 - **Security Dashboard** — Actionable findings with filtering and remediation guidance
 - **Secret Redaction** — Discovered secrets are flagged but never exposed
@@ -124,14 +124,9 @@ SafeRepo/
 
 ---
 
-## Quick Start (Local)
+## Development and Verification
 
-```bash
-cp .env.example .env.local  # fill required variables
-docker-compose up -d         # mongodb 7
-npm install
-npm run dev                  # http://localhost:3000
-```
+Use Linux Docker for application execution and verification. Follow the [isolated test guide](docs/TESTING.md) for the disposable regression environment and the [security recovery tracker](docs/SECURITY_RECOVERY.md) for current verification status.
 
 ---
 
@@ -139,17 +134,9 @@ npm run dev                  # http://localhost:3000
 
 | Phase | Goal | Status |
 |-------|------|--------|
-| 00 | Project Definition and Architecture | Not Started |
-| 01 | Application Foundation | Not Started |
-| 02 | Safe Repository Acquisition | Not Started |
-| 03 | Semgrep Integration | Not Started |
-| 04 | Dependency Vulnerability Scanning | Not Started |
-| 05 | Secret Scanning | Not Started |
-| 06 | Unified Scan Engine | Not Started |
-| 07 | Security Dashboard | Not Started |
-| 08 | Production Hardening | Not Started |
-| 09 | Deployment and Beta Infrastructure | Not Started |
-| 10 | 100-User Beta Testing | Not Started |
+| 00–08 | Architecture through production hardening | Implementation milestones recorded |
+| 09 | Deployment and Beta Infrastructure | Implementation recorded at `4a74682` |
+| 10 | 100-User Beta Testing | Planning complete. Recovery and approval gates remain open. |
 
 See `docs/ROADMAP.md` for details.
 

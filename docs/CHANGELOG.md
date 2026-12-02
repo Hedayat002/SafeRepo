@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [0.10.0] - Unreleased (Phase 10 In Progress)
 
+### Security recovery
+
+- Added an isolated Linux Docker test workflow with a disposable MongoDB database and an application-scoped test user.
+- Added versioned encryption for GitHub session credentials, session-bound authorization for private scan jobs, and origin checks for cookie-authenticated mutations.
+- Hardened scanner input delivery, failure reporting, and findings pagination. See the [recovery tracker](SECURITY_RECOVERY.md) for validation status and merge gates.
+
 ### Added - Phase 10: 100-User Beta Testing (Step 1)
 
 - **Beta Test Plan & Operational Specification (`docs/BETA/BETA_TEST_PLAN.md`):**

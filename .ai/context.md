@@ -1,5 +1,9 @@
 # SafeRepo System Architecture & Context
 
+### 2026-12-02 — Security recovery
+
+The active recovery design and remaining acceptance gates are tracked in [Security recovery](../docs/SECURITY_RECOVERY.md). The diagrams below capture an earlier deployment design.
+
 **Document Role:** Stable reference for SafeRepo system architecture, components, boundaries, and security invariants.<br>
 **Authority:** Architectural decisions documented here reflect approved ADRs in [.ai/decisions.md](file:///c:/Users/HP/Downloads/safe/Workspace/Projects/SafeRepo/.ai/decisions.md) and [docs/SYSTEM_ARCHITECTURE.md](file:///c:/Users/HP/Downloads/safe/Workspace/Projects/SafeRepo/docs/SYSTEM_ARCHITECTURE.md).
 

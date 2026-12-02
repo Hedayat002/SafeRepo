@@ -1,5 +1,9 @@
 # Change Log
 
+### 2026-12-02 — Security recovery
+
+The recovery branch adds Docker-only test isolation, credential and request hardening, and scanner correctness work. Verification evidence is recorded in [the recovery tracker](../docs/SECURITY_RECOVERY.md).
+
 ---
 
 ### 2026-09-17 — Phase 09 Step 9: Local Test Database Configuration Fix & Full Regression Quality Gates

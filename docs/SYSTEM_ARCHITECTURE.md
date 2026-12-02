@@ -22,11 +22,7 @@ graph TD
     DockerAPI-->Gitleaks["Gitleaks<br/>--network=none"]
   end
 
-  subgraph "Stage 2: Controlled Network Containers"
-    DockerAPI-->OSVContainer["OSV lookup<br/>controlled network"]
-    DockerAPI-->NpmAuditContainer["npm audit<br/>controlled network"]
-    DockerAPI-->PipAuditContainer["pip-audit<br/>controlled network"]
-  end
+  ScannerRunner-->|Advisory lookup| OSV["OSV API<br/>controlled worker egress"]
 
   ScannerRunner-->|Normalize| Normalizer["Result Normalizer"]
   Normalizer--> MongoDB
@@ -38,14 +34,14 @@ graph TD
 
 | Layer | Tech | Why | Alternative |
 |-------|------|-----|-------------|
-| Frontend | Next.js 14 App Router + TS + Tailwind CSS | SSR, perf, DX | Vite |
+| Frontend | Next.js 16 App Router + TS + Tailwind CSS | SSR, perf, DX | Vite |
 | API | Next.js API routes + TypeScript + Zod | Collocated with frontend, typed, validated | Fastify |
 | DB | MongoDB 7 (local Docker) / MongoDB Atlas (production) | Flexible document schema for scan findings | — |
 | ODM | Mongoose | Schema validation, middleware, hooks | — |
-| Scanners | Semgrep, Trivy, Gitleaks, OSV API, npm audit, pip-audit | Comprehensive security coverage | — |
+| Scanners | Semgrep, Trivy, Gitleaks, and OSV API | Comprehensive security coverage | — |
 | Scanner Isolation | Docker containers | Untrusted code isolation, resource limits | — |
 | Auth | GitHub App + server-side sessions | Controlled repository access, secure session management | — |
-| Tests | Vitest + Playwright | Unit/integration + E2E | Jest |
+| Tests | Vitest + disposable MongoDB in Linux Docker | Unit and integration | Jest |
 
 **ADRs:** ADR-001 MongoDB (supersedes original Postgres ADR)
 
@@ -178,34 +174,9 @@ Docker container restrictions:
 
 #### Stage 2 — Controlled Network (Dependency/Advisory Lookup)
 
-Dependency and advisory analysis requires outbound HTTP access to public vulnerability databases. These scanners execute inside dedicated restricted containers with controlled outbound network access.
+The containerized worker queries the OSV API using dependency coordinates parsed from supported manifests and lockfiles. It never executes repository code or package lifecycle scripts. The recovery Compose topology makes outbound GitHub and OSV connectivity a separate policy boundary from Stage 1 scanners, which run without network access.
 
-Dependency scanners MUST NOT execute directly on the developer/production host.
-
-**Scanners:** OSV API (HTTP), npm audit (npm registry), pip-audit (PyPI)
-
-Docker container restrictions:
-
-- Controlled outbound network access (not `--network=none`, but restricted)
-- `--read-only` root filesystem
-- `--tmpfs /tmp:rw,noexec,nosuid,size=64m` (writable temp, no execution)
-- `--security-opt=no-new-privileges`
-- `--cap-drop=ALL`
-- `--memory=512m --cpus=1`
-- `--pids-limit=256`
-- `--rm` (automatic cleanup)
-- Timeout enforcement
-- No Docker socket access
-- Explicit outbound allowlisting where technically possible
-
-Stage 2 containers:
-
-- Query advisory APIs using extracted manifest data (e.g., `package-lock.json`, `requirements.txt`)
-- NEVER execute repository code
-- NEVER run arbitrary repository lifecycle scripts (`preinstall`, `postinstall`, etc.)
-- NEVER perform unrestricted package installation
-- Are still isolated from the host
-- Have least privilege
+Repository-level npm audit and pip-audit remain deferred under FR-10. The application dependency audit in CI covers SafeRepo's own dependency lockfile.
 
 ### Docker Socket Security
 

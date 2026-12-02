@@ -16,7 +16,7 @@ Phase 10 evaluates operational reliability, scanner pipeline stability, queue in
 
 ### 1.1 Scope Boundaries & Non-Goals
 The following activities are strictly **OUT OF SCOPE** for Phase 10:
-- No new scanners (Semgrep, Trivy, OSV, Gitleaks, npm audit, and pip-audit only).
+- Validate the implemented Semgrep, Trivy, OSV, and Gitleaks integrations. Repository-level npm audit and pip-audit remain deferred.
 - No Kubernetes or Helm migrations; the Phase 09 Docker Compose architecture is preserved.
 - No architecture rewrite; the dual-tier web/worker design is maintained.
 - No external message brokers (no Redis, RabbitMQ, Kafka, or Celery); the MongoDB atomic FIFO queue is retained.
@@ -56,7 +56,7 @@ The following activities are strictly **OUT OF SCOPE** for Phase 10:
 | Cohort | Size | Target Persona | Repository Types | Validation Scope | Gating Requirement for Advancement |
 |---|---|---|---|---|---|
 | **Cohort 1: Internal Canary** | 1–5 users | SafeRepo maintainers | Known test fixtures, benchmark vulnerable repos | Stack startup, log output, Semgrep/Trivy/Gitleaks/OSV baseline execution | Zero security invariant violations; clean test execution on standard fixtures |
-| **Cohort 2: Small Cohort** | 10–25 users | Trusted external developers | Public repos (< 50MB) across Node.js & Python | Ecosystem detection, lockfile parsing, finding normalization, npm audit / pip-audit parity | Zero unhandled worker crashes; baseline completion rate established |
+| **Cohort 2: Small Cohort** | 10–25 users | Trusted external developers | Public repos (< 50MB) across Node.js & Python | Ecosystem detection, lockfile parsing, finding normalization and OSV advisory lookup | Zero unhandled worker crashes; baseline completion rate established |
 | **Cohort 3: Expanded Cohort** | 25–50 users | Open-source maintainers | Varied public repos, larger codebases (< 100MB) | Measure queue buffering under concurrent requests; test cancellation and timeouts | Mean scan duration measured; queue recovery verified under burst submissions |
 | **Cohort 4: Full Beta** | Up to 100 users | General beta signups | Full spectrum of authorized repositories within size limits | Measure multi-day stability, TTL retention cleanup, rate-limit enforcement, and user defect intake | All Phase 10 Exit Criteria satisfied |
 
@@ -105,8 +105,6 @@ SafeRepo's static analysis and dependency scanning engine encompasses six integr
              STATIC ANALYSIS (SAST & SECRETS)             DEPENDENCY VULNERABILITY (SCA)
              • Semgrep SAST (Docker Stage 1)              • Trivy Container SCA
              • Gitleaks Secrets (Docker Stage 1)          • OSV Batch API Client
-                                                          • npm audit Parser / Normalizer
-                                                          • pip-audit Parser / Normalizer
 ```
 
 | Scanner Engine | Architecture / Mechanism | Sandbox & Resource Constraints | Target Ecosystem | Cohort Validation Strategy |
@@ -115,8 +113,6 @@ SafeRepo's static analysis and dependency scanning engine encompasses six integr
 | **Trivy SCA** | Ephemeral Docker container (`trivy:0.59.1`) | `--network=none`, `--read-only`, tmpfs, 512MB RAM, unprivileged UID | Lockfiles (`package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements.txt`, `poetry.lock`) | **Cohorts 1–4:** Validated against known vulnerable lockfile fixtures and open-source project lockfiles. |
 | **Gitleaks** | Ephemeral Docker container (`gitleaks:v8.24.0`) with stdout redaction | `--network=none`, `--read-only`, tmpfs, 512MB RAM, unprivileged UID | Git history and working tree | **Cohorts 1–4:** Validated with synthetic leaked credentials; verify secret replacement with `[REDACTED SECRET]`. |
 | **OSV Batch Client** | In-process HTTPS client querying `api.osv.dev/v1/querybatch` | 30s timeout, exponential backoff retries, manifest coordinates only | npm and Python package coordinates | **Cohorts 1–4:** Validated for direct dependency vulnerability enrichment; results merged and deduplicated with Trivy. |
-| **npm audit** | Ecosystem detection in `ecosystem.ts` + normalizer in `normalizer.ts` | Static manifest parsing without executing npm lifecycle scripts | Node.js (`package.json`, `package-lock.json`) | **Cohorts 2–4:** Validated on Node.js repositories; verify advisory parity and finding classification. |
-| **pip-audit** | Ecosystem detection in `ecosystem.ts` + PEP 503 normalization | Static manifest parsing (`requirements.txt`, `Pipfile.lock`, `poetry.lock`) | Python ecosystem | **Cohorts 2–4:** Validated on Python repositories; verify package normalization and advisory extraction. |
 
 ---
 
@@ -224,7 +220,7 @@ Phase 10 relies strictly on existing Phase 01–09 observability tooling:
 
 ### Category B: Core Project Requirements
 - [ ] All 4 beta cohorts executed sequentially with documented gating approvals.
-- [ ] All 6 scanner engines (Semgrep, Trivy, Gitleaks, OSV, npm audit, pip-audit) validated on real-world repositories.
+- [ ] All four implemented scanner integrations (Semgrep, Trivy, Gitleaks, OSV) validated on real-world repositories.
 - [ ] Scan cancellation (`/cancel`) and scan deletion (`DELETE`) validated in production stack.
 - [ ] Zero open P0 (Blocker) or P1 (Critical) defects in the issue tracker.
 

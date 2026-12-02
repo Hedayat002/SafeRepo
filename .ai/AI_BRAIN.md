@@ -1,5 +1,7 @@
 # SafeRepo Project AI Brain — Agent Entry Point & Routing Protocol
 
+**Current recovery routing, 2026-12-02.** Use the recovery entry in [phase_status.md](phase_status.md) and the [security recovery tracker](../docs/SECURITY_RECOVERY.md). The Phase 09 checkout metadata below is historical.
+
 **Repository:** SafeRepo<br>
 **Current Baseline Commit (HEAD):** `9fb53b0e9f6f5dacfd86c98851157f7fe7e08c61`<br>
 **Current State:** Phase 09 (Production Deployment & Beta Infrastructure) — Uncommitted Work-In-Progress<br>

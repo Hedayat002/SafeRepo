@@ -10,7 +10,7 @@
 
 *(To be authored upon completion of Cohort 4 to provide an authoritative assessment of SafeRepo's operational readiness for General Availability).*
 
-SafeRepo Phase 10 subjected the containerized multi-tier deployment architecture established in Phase 09 to empirical validation with up to 100 beta participants across four progressive cohorts. This report aggregates the observed reliability, scan performance, security boundary resilience, and defect resolution data to determine production readiness.
+This template will record Phase 10 reliability, scan performance, security boundary observations, and resolved defects when measurements are available. Cohort execution remains pending.
 
 ---
 
@@ -46,13 +46,13 @@ SafeRepo Phase 10 subjected the containerized multi-tier deployment architecture
 
 | Invariant Checked | Enforcement Mechanism | Total Audits Conducted | Violations Detected | Security Status |
 |---|---|---|---|---|
-| **I1: Zero Scanner Network** | Docker `--network=none` | *Pending* | 0 | *To be audited* |
-| **I2: Filesystem Sandboxing** | Read-only rootfs + tmpfs | *Pending* | 0 | *To be audited* |
-| **I3: Web Socket Exclusion** | Zero `/var/run/docker.sock` in web | *Pending* | 0 | *To be audited* |
-| **I4: Docker Proxy API Blocks** | HAProxy `VOLUMES=0`, `EXEC=0`, etc. | *Pending* | 0 | *To be audited* |
-| **I5: Container Capabilities** | `--cap-drop=ALL`, UID 1000:1000 | *Pending* | 0 | *To be audited* |
-| **I6: Cross-User Isolation** | Ownership verification & 404 boundary | *Pending* | 0 | *To be audited* |
-| **I7: Secret Redaction** | Stdout redaction & Pino log masking | *Pending* | 0 | *To be audited* |
+| **I1: Zero Scanner Network** | Docker `--network=none` | *Pending* | *Pending* | *To be audited* |
+| **I2: Filesystem Sandboxing** | Read-only rootfs + tmpfs | *Pending* | *Pending* | *To be audited* |
+| **I3: Web Socket Exclusion** | Zero `/var/run/docker.sock` in web | *Pending* | *Pending* | *To be audited* |
+| **I4: Docker Proxy API Blocks** | HAProxy `VOLUMES=0`, `EXEC=0`, etc. | *Pending* | *Pending* | *To be audited* |
+| **I5: Container Capabilities** | `--cap-drop=ALL`, UID 1000:1000 | *Pending* | *Pending* | *To be audited* |
+| **I6: Cross-User Isolation** | Ownership verification & 404 boundary | *Pending* | *Pending* | *To be audited* |
+| **I7: Secret Redaction** | Stdout redaction & Pino log masking | *Pending* | *Pending* | *To be audited* |
 
 ---
 
