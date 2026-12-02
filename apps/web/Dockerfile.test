@@ -1,0 +1,12 @@
+FROM node:24.19.0-alpine
+WORKDIR /app
+RUN apk add --no-cache libc6-compat git
+ENV MONGOMS_DISABLE_POSTINSTALL=1 MONGOMS_RUNTIME_DOWNLOAD=false NEXT_TELEMETRY_DISABLED=1
+COPY package.json package-lock.json ./
+COPY apps/web/package.json ./apps/web/
+RUN npm ci
+COPY apps/web ./apps/web
+RUN chown -R node:node /app
+USER node
+WORKDIR /app/apps/web
+CMD ["npm", "run", "test:coverage"]
