@@ -1,5 +1,9 @@
 # Open Questions
 
+### 2026-12-02 — Security recovery
+
+Recovery release gates include private repository validation with a designated fixture, payload-level Docker API admission, and an approved migration for existing embedded MongoDB volumes. See [the recovery tracker](../docs/SECURITY_RECOVERY.md).
+
 **Last Updated:** 2026-08-23
 
 ---

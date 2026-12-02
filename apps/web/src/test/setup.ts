@@ -1,60 +1,75 @@
-import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose from 'mongoose';
-import { beforeAll, afterAll, afterEach } from 'vitest';
+import { beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
+import {
+  assertAuthenticatedIdentity,
+  assertDockerTestRuntime,
+  assertFreshConnection,
+  assertOwnedConnection,
+  createTestTarget,
+} from './db-guard';
 
-/**
- * Global test setup for Vitest.
- *
- * - Sets test environment variables (placeholders only)
- * - Starts MongoMemoryServer (or uses local MongoDB if running) for isolation
- * - Cleans up collections after each test
- * - Tears down gracefully after all tests
- */
+// Setup files run before test module imports. Never accept an ambient database URI.
+assertDockerTestRuntime();
+assertFreshConnection(mongoose.connection);
+const target = createTestTarget(process.env.SAFEREPO_TEST_PROJECT, process.env.MONGODB_URI);
+const cache = global.mongooseCache ??= { conn: null, promise: null };
+Object.assign(process.env, {
+  NODE_ENV: 'test',
+  MONGODB_URI: target.uri,
+  GITHUB_APP_ID: 'test-app-id',
+  GITHUB_CLIENT_ID: 'test-client-id',
+  GITHUB_CLIENT_SECRET: 'test-client-secret',
+  GITHUB_TOKEN_ACTIVE_KEY_ID: 'fixture',
+  GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:' + Buffer.alloc(32, 3).toString('base64'),
+  SESSION_SECRET: 'test-session-secret-that-is-at-least-32-characters-long',
+  NEXT_PUBLIC_APP_URL: 'http://localhost:3000',
+  ALLOWED_ORIGINS: 'http://localhost:3000',
+});
 
-let mongoServer: MongoMemoryServer | null = null;
+let client: ReturnType<typeof mongoose.connection.getClient> | undefined;
+let verified = false;
 
 beforeAll(async () => {
-  // Set test environment
-  (process.env as Record<string, string | undefined>).NODE_ENV = 'test';
-  process.env.GITHUB_APP_ID = 'test-app-id';
-  process.env.GITHUB_CLIENT_ID = 'test-client-id';
-  process.env.GITHUB_CLIENT_SECRET = 'test-client-secret';
-  process.env.SESSION_SECRET = 'test-session-secret-that-is-at-least-32-characters-long';
-  process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
-  process.env.ALLOWED_ORIGINS = 'http://localhost:3000';
-
-  if (mongoose.connection.readyState !== 1) {
-    // Primary: use Docker MongoDB (always available via docker-compose) or explicit MONGODB_URI
-    const dockerUri =
-      process.env.MONGODB_URI ||
-      'mongodb://admin:password@localhost:27017/saferepo_test?authSource=admin';
-    try {
-      process.env.MONGODB_URI = dockerUri;
-      await mongoose.connect(dockerUri, { serverSelectionTimeoutMS: 2000 });
-    } catch {
-      // Fallback: MongoMemoryServer for CI or environments without Docker
-      mongoServer = await MongoMemoryServer.create();
-      const memUri = mongoServer.getUri();
-      process.env.MONGODB_URI = memUri;
-      await mongoose.connect(memUri);
-    }
+  assertDockerTestRuntime();
+  assertFreshConnection(mongoose.connection);
+  if (process.env.MONGODB_URI !== target.uri || cache.conn || cache.promise) {
+    throw new Error('Unexpected test database configuration');
   }
+  await mongoose.connect(target.uri, { bufferCommands: false, serverSelectionTimeoutMS: 5000 });
+  client = mongoose.connection.getClient();
+  assertOwnedConnection(mongoose.connection, target.name, client);
+  await assertAuthenticatedIdentity(mongoose.connection, target.name);
+  cache.conn = mongoose;
+  cache.promise = Promise.resolve(mongoose);
+  verified = true;
+});
+
+beforeEach(() => {
+  if (!verified || !client) throw new Error('Test database was not verified');
+  assertOwnedConnection(mongoose.connection, target.name, client);
 });
 
 afterEach(async () => {
-  if (mongoose.connection.readyState === 1) {
-    const collections = mongoose.connection.collections;
-    for (const key in collections) {
-      await collections[key].deleteMany({});
-    }
+  if (!verified || !client) return;
+  assertOwnedConnection(mongoose.connection, target.name, client);
+  for (const collection of Object.values(mongoose.connection.collections)) {
+    assertOwnedConnection(mongoose.connection, target.name, client);
+    await collection.deleteMany({});
   }
 });
 
 afterAll(async () => {
-  if (mongoose.connection.readyState !== 0) {
-    await mongoose.disconnect();
-  }
-  if (mongoServer) {
-    await mongoServer.stop();
+  try {
+    if (client && mongoose.connection.getClient() === client) {
+      await mongoose.connection.close();
+    }
+  } finally {
+    if (cache.conn === mongoose) {
+      cache.conn = null;
+      cache.promise = null;
+    }
+    if (process.env.MONGODB_URI === target.uri) {
+      delete process.env.MONGODB_URI;
+    }
   }
 });

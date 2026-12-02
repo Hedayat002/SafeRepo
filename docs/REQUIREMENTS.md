@@ -23,7 +23,7 @@ SafeRepo is an open-source security analysis platform that allows developers to 
 | **FR-07** | Security Scanning | Dependency vulnerability scanning via Trivy | Must | Run Trivy filesystem scanner for known CVEs and manifest misconfigurations in an isolated environment. |
 | **FR-08** | Security Scanning | Secret detection via Gitleaks | Must | Scan repository history/files with Gitleaks in an isolated environment. Discovered secret values must be redacted immediately. |
 | **FR-09** | Security Scanning | Dependency vulnerability lookup via OSV API | Must | Query the OSV API using extracted dependency manifest data without requiring paid API keys. |
-| **FR-10** | Security Scanning | Ecosystem-specific dependency auditing | Must | Run `npm audit` for Node.js projects (`package-lock.json`) and `pip-audit` for Python projects (`requirements.txt`/`pyproject.toml`) where applicable. |
+| **FR-10** | Security Scanning | Ecosystem-specific dependency auditing | Deferred | Phase 06 and Phase 08 defer separate `npm audit` and `pip-audit` scanners for user repositories. Trivy and OSV provide dependency analysis. |
 | **FR-11** | Scanner Isolation | Docker-isolated execution environment | Must | Run security scanners inside ephemeral Docker containers with restricted privileges, resource limits, network restrictions, timeouts, and automatic cleanup. |
 | **FR-12** | Findings Normalization | Unified finding representation | Must | Map all scanner outputs to a standardized schema: scanner, severity (critical, high, medium, low, info), category (sast, dependency, secret, configuration, license), title, description, file, line, package, vulnerability identifier, remediation, and deduplication fingerprint. |
 | **FR-13** | Secret Redaction | Redact discovered secrets | Must | Avoid storing or displaying discovered plaintext secrets. Store only metadata (file, line, secret type). |
@@ -40,14 +40,14 @@ SafeRepo is an open-source security analysis platform that allows developers to 
 | ID | Category | Requirement | How Verified |
 |----|----------|-------------|--------------|
 | **NFR-01** | Local-First Architecture | Full functionality in a local Docker-based environment | Verified locally using Docker Compose (MongoDB 7 + isolated scanner containers) without external cloud hosting dependencies. |
-| **NFR-02** | Scanner Isolation & Safety | Staged container-level restrictions | **Stage 1 (code scanners — Semgrep, Gitleaks, Trivy):** Ephemeral containers with `--network=none`, `--read-only` root filesystem, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--security-opt=no-new-privileges`, `--cap-drop=ALL`, CPU limits (`--cpus=1`), memory limits (`--memory=512m`, configurable per scanner), PID limits (`--pids-limit=256`), execution timeouts, and automatic cleanup (`--rm`). **Stage 2 (dependency/advisory — OSV, npm audit, pip-audit):** Dedicated restricted containers with controlled outbound network access, `--read-only` root filesystem, `--tmpfs`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, CPU/memory/PID limits, execution timeouts, automatic cleanup, no Docker socket, least privilege. MUST NOT execute directly on the host. Never executes repository code. Never runs lifecycle scripts. Uses explicit outbound allowlisting where technically possible. |
+| **NFR-02** | Scanner Isolation & Safety | Staged container-level restrictions | **Stage 1 (code scanners — Semgrep, Gitleaks, Trivy):** Ephemeral containers with `--network=none`, `--read-only` root filesystem, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--security-opt=no-new-privileges`, `--cap-drop=ALL`, CPU limits (`--cpus=1`), memory limits (`--memory=512m`, configurable per scanner), PID limits (`--pids-limit=256`), execution timeouts, and automatic cleanup (`--rm`). **Stage 2 (dependency/advisory — OSV. Additional ecosystem scanners remain deferred under FR-10):** Dedicated restricted containers with controlled outbound network access, `--read-only` root filesystem, `--tmpfs`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, CPU/memory/PID limits, execution timeouts, automatic cleanup, no Docker socket, least privilege. MUST NOT execute directly on the host. Never executes repository code. Never runs lifecycle scripts. Uses explicit outbound allowlisting where technically possible. |
 | **NFR-03** | Isolation Defense-in-Depth | No absolute trust in container boundaries | Scanned code is treated as untrusted input. No arbitrary code execution, build scripts, or package lifecycle scripts (`preinstall`, `postinstall`) may ever run during acquisition or scanning. |
 | **NFR-04** | Performance & Timeouts | Configurable scan timeouts | Scans terminate and transition to `timed_out` if execution exceeds timeout limit (default 300s). UI p95 response time <300ms for dashboard queries. |
 | **NFR-05** | Security & Input Validation | Robust validation and least privilege | Zod validation on all API endpoints. Helmet headers, CORS origin whitelisting, rate-limiting on scan requests. No secrets committed or logged. |
 | **NFR-06** | Database & Persistence | MongoDB with Mongoose ODM | Local MongoDB 7 via Docker, MongoDB Atlas for production. Application-level referential integrity and cascade deletion. |
-| **NFR-07** | Open Source & Cost | ₹0 development cost target | Built with open-source tools (Next.js, TypeScript, Tailwind CSS, Semgrep OSS, Trivy, Gitleaks, OSV API, pip-audit, npm audit). Minimal dependencies. No paid services required for MVP. |
+| **NFR-07** | Open Source & Cost | ₹0 development cost target | Built with open-source tools (Next.js, TypeScript, Tailwind CSS, Semgrep OSS, Trivy, Gitleaks, and OSV API). Minimal dependencies. No paid services required for MVP. |
 | **NFR-08** | Hosting Independence | Vercel is optional | Web application can be deployed to Vercel or alternative hosting evaluated in Phase 09. Core scanning engine remains decoupled and functional independently of hosting vendor. |
-| **NFR-09** | Testing Coverage | Automated test suite | Minimum 80% line coverage for services and utilities. Unit tests (Vitest), integration tests (Supertest + mongodb-memory-server), and E2E tests (Playwright). |
+| **NFR-09** | Testing Coverage | Automated test suite | Minimum 80% line coverage for services and utilities. Unit and integration checks run with Vitest and dedicated disposable MongoDB in Linux Docker. Operational end-to-end testing is tracked separately. |
 
 ---
 
@@ -59,7 +59,7 @@ SafeRepo is an open-source security analysis platform that allows developers to 
 - **ODM:** Mongoose
 - **Containerization & Isolation:** Docker
 - **Source Control & Auth:** GitHub / GitHub App
-- **Scanners:** Semgrep CLI (OSS rules), Trivy CLI, Gitleaks CLI, OSV API, npm audit, pip-audit
+- **Scanners:** Semgrep CLI (OSS rules), Trivy CLI, Gitleaks CLI, and OSV API
 
 ### Explicitly Excluded from MVP
 - **PostgreSQL** — ❌ Not approved

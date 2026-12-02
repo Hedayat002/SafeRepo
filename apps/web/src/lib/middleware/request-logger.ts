@@ -10,6 +10,7 @@ export const SENSITIVE_HEADERS = new Set([
   'x-session-id',
   'session',
   'token',
+  'x-saferepo-ingress-token',
 ]);
 
 /**

@@ -51,9 +51,12 @@ Client Browser    ──►    API Routes / Dashboard RSC       ──►    Que
 - Sessions are persisted and validated server-side in MongoDB with TTL auto-expiration.
 - Session cookies are configured with:
   - `HttpOnly: true` (prevents JavaScript access)
-  - `SameSite: 'lax'` (protects against CSRF)
+  - `SameSite: 'lax'` (limits when browsers attach cookies)
   - `Secure: true` in production environments
   - `Path: '/'`
+- Scan creation, cancellation, deletion, and logout require an exact HTTP or HTTPS
+  `Origin` listed in `ALLOWED_ORIGINS`. Missing or opaque origins are rejected.
+  The OAuth callback verifies its short-lived state cookie.
 
 ### 3.5 Anti-Enumeration & User Isolation
 - All database queries for scans and findings are strictly scoped to the authenticated `userId`.
@@ -64,12 +67,14 @@ Client Browser    ──►    API Routes / Dashboard RSC       ──►    Que
 - Malformed identifiers, invalid branch names, and payload injection attempts are rejected with `400 Bad Request`.
 
 ### 3.7 Rate Limiting
-- Built-in sliding window rate limiter protects sensitive endpoints:
-  - Scan creation: 10 requests per minute per IP/user.
+- The in-memory fixed-window limiter protects sensitive endpoints on a single instance:
+  - Scan creation: 10 requests per minute per authenticated user.
   - Scan deletion: 10 requests per minute per user.
   - Findings queries: 100 requests per minute per user.
-  - Auth endpoints: 100 requests per 15 minutes per IP.
-  - General API: 1000 requests per 15 minutes per IP.
+  - OAuth initiation: 100 requests per 15 minutes per Caddy peer IP in production. A shared ingress token authenticates the metadata. Direct requests without that token are rejected. Local requests share one bucket.
+  - Repository APIs: 1000 requests per 15 minutes per authenticated user across list and detail routes.
+- An upstream load balancer shares its Caddy peer IP across clients. Review ingress
+  capacity and the trust model before adding load balancers or web replicas.
 
 ### 3.8 Security Headers & Content Security Policy (CSP)
 - Responses include hardened HTTP headers:

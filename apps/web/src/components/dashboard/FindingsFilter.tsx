@@ -36,8 +36,6 @@ const SCANNER_OPTIONS = [
   { value: 'trivy', label: 'Trivy' },
   { value: 'gitleaks', label: 'Gitleaks' },
   { value: 'osv', label: 'OSV' },
-  { value: 'npm-audit', label: 'npm-audit' },
-  { value: 'pip-audit', label: 'pip-audit' },
 ];
 
 export function FindingsFilter({

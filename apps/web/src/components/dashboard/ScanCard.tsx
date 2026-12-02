@@ -3,7 +3,7 @@ import Link from 'next/link';
 import type { ScanResponseData } from '@/types';
 import { ScanStatusBadge } from './ScanStatusBadge';
 import { SeveritySummary } from './SeveritySummary';
-import { formatDuration, formatRelativeTime } from '@/lib/dashboard-utils';
+import { formatDuration, formatRelativeTime, hasIncompleteScanCoverage } from '@/lib/dashboard-utils';
 
 export interface ScanCardProps {
   scan: ScanResponseData;
@@ -51,6 +51,11 @@ export function ScanCard({ scan }: ScanCardProps) {
         </div>
         <div>
           <ScanStatusBadge status={scan.status} />
+          {scan.status === 'completed' && hasIncompleteScanCoverage(scan) && (
+            <span className="ml-2 text-xs font-medium text-amber-700 dark:text-amber-300">
+              Incomplete coverage
+            </span>
+          )}
         </div>
       </div>
 

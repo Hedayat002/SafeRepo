@@ -3,6 +3,7 @@ import { cookies } from 'next/headers';
 import { Session } from '@/models/session';
 import { connectDB } from '@/lib/db';
 import { logger } from '@/lib/logger';
+import { decryptGitHubToken, encryptGitHubToken } from '@/lib/github-token-encryption';
 
 /**
  * Server-side session management.
@@ -30,18 +31,19 @@ function isProduction(): boolean {
  */
 export async function createSession(
   userId: string,
-  githubAccessToken: string
+  githubAccessToken: string,
+  githubTokenExpiresAt?: Date
 ): Promise<string> {
-  await connectDB();
-
   const sessionId = randomUUID();
   const maxAge = getSessionMaxAgeMs();
-  const expiresAt = new Date(Date.now() + maxAge);
+  const expiresAt = new Date(Math.min(Date.now() + maxAge, githubTokenExpiresAt?.getTime() ?? Infinity));
+  const githubAccessTokenCiphertext = encryptGitHubToken(githubAccessToken, sessionId, userId);
 
+  await connectDB();
   await Session.create({
     sessionId,
     userId,
-    githubAccessToken,
+    githubAccessTokenCiphertext,
     expiresAt,
   });
 
@@ -57,6 +59,7 @@ export async function getSession(
   sessionId: string
 ): Promise<{
   sessionId: string;
+  sessionRecordId: string;
   userId: string;
   githubAccessToken: string;
   expiresAt: Date;
@@ -66,18 +69,41 @@ export async function getSession(
   const session = await Session.findOne({
     sessionId,
     expiresAt: { $gt: new Date() },
-  }).lean();
+  }).select('+githubAccessTokenCiphertext').lean();
 
-  if (!session) {
-    return null;
-  }
+  // Sessions issued before encryption require a fresh GitHub sign-in.
+  if (!session?.githubAccessTokenCiphertext) return null;
+  const userId = session.userId.toString();
+  const githubAccessToken = decryptGitHubToken(session.githubAccessTokenCiphertext, session.sessionId, userId);
+  if (!githubAccessToken) return null;
 
   return {
     sessionId: session.sessionId,
-    userId: session.userId.toString(),
-    githubAccessToken: session.githubAccessToken,
+    sessionRecordId: session._id.toString(),
+    userId,
+    githubAccessToken,
     expiresAt: session.expiresAt,
   };
+}
+
+/**
+ * Resolve credentials only for the exact live session that authorized a job.
+ * This internal document ID cannot authenticate as a cookie.
+ */
+export async function getGitHubTokenForSessionRecord(
+  sessionRecordId: string,
+  userId: string
+): Promise<string | null> {
+  await connectDB();
+
+  const session = await Session.findOne({
+    _id: sessionRecordId,
+    userId,
+    expiresAt: { $gt: new Date() },
+  }).select('+githubAccessTokenCiphertext').lean();
+
+  if (!session?.githubAccessTokenCiphertext) return null;
+  return decryptGitHubToken(session.githubAccessTokenCiphertext, session.sessionId, session.userId.toString());
 }
 
 /**

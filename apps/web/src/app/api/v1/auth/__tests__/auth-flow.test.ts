@@ -1,3 +1,4 @@
+import { createTestSession } from '@/test/session-fixture';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { User } from '@/models/user';
 import { Session } from '@/models/session';
@@ -31,7 +32,7 @@ describe('Auth API Routes', () => {
         avatarUrl: 'https://github.com/images/error/octocat_happy.gif',
       });
 
-      const session = await Session.create({
+      const session = await createTestSession({
         sessionId: 'valid-session-id-123',
         userId: user._id,
         githubAccessToken: 'ghu_dummy_token',
@@ -57,7 +58,10 @@ describe('Auth API Routes', () => {
     it('should return 401 when not authenticated', async () => {
       vi.spyOn(sessionModule, 'getSessionIdFromCookies').mockResolvedValue(undefined);
 
-      const response = await logoutHandler();
+      const response = await logoutHandler(new Request('http://localhost:3000/api/v1/auth/logout', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
+      }));
       expect(response.status).toBe(401);
 
       const json = await response.json();
@@ -70,7 +74,7 @@ describe('Auth API Routes', () => {
         username: 'logoutuser',
       });
 
-      const session = await Session.create({
+      const session = await createTestSession({
         sessionId: 'logout-session-123',
         userId: user._id,
         githubAccessToken: 'ghu_dummy_token',
@@ -80,7 +84,10 @@ describe('Auth API Routes', () => {
       vi.spyOn(sessionModule, 'getSessionIdFromCookies').mockResolvedValue(session.sessionId);
       const clearCookieSpy = vi.spyOn(sessionModule, 'clearSessionCookie').mockResolvedValue(undefined);
 
-      const response = await logoutHandler();
+      const response = await logoutHandler(new Request('http://localhost:3000/api/v1/auth/logout', {
+        method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
+      }));
       expect(response.status).toBe(200);
 
       const json = await response.json();

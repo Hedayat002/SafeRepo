@@ -1,5 +1,12 @@
-import { spawn, type ChildProcess } from 'child_process';
+import { spawn } from 'child_process';
 import path from 'path';
+import {
+  getTrivyCachePath,
+  getTrivyScannerIdentity,
+  getWorkspaceBaseDir,
+  TRIVY_CACHE_FILE_LIMIT,
+  TRIVY_CACHE_MOUNT,
+} from './workspace';
 import { env } from '@/lib/env';
 import { logger } from '@/lib/logger';
 import { AppError } from '@/lib/errors';
@@ -33,7 +40,8 @@ export class OutputSizeExceededError extends AppError {
 export interface DockerVolumeMount {
   source: string;
   target: string;
-  readonly?: boolean;
+  type?: 'bind' | 'volume';
+  readonly?: true;
 }
 
 export interface RunDockerScannerOptions {
@@ -44,11 +52,14 @@ export interface RunDockerScannerOptions {
   image?: string;
   commandArgs?: string[];
   timeoutMs?: number;
+  signal?: AbortSignal;
+  entrypoint?: string;
   memoryLimit?: string;
   maxStdoutBytes?: number;
   homeTmpfs?: string;
   extraEnv?: Record<string, string>;
   extraMounts?: DockerVolumeMount[];
+  trivyCache?: boolean;
 }
 
 export interface RunDockerScannerResult {
@@ -56,6 +67,23 @@ export interface RunDockerScannerResult {
   stderr: string;
   exitCode: number;
   durationMs: number;
+}
+
+function dockerCliEnv(): NodeJS.ProcessEnv {
+  const { PATH, HOME, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH } = process.env;
+  return { NODE_ENV: 'production', PATH, HOME, DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG, DOCKER_TLS_VERIFY, DOCKER_CERT_PATH };
+}
+
+function validateMountValue(value: string): string {
+  if (/[,"\r\n]/.test(value)) throw new Error('Invalid scanner mount path');
+  return value;
+}
+
+function validateVolumeName(name: string): string {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]+$/.test(name)) {
+    throw new Error('Invalid scanner volume name');
+  }
+  return name;
 }
 
 /**
@@ -66,16 +94,30 @@ export async function killDockerContainer(containerName: string): Promise<void> 
     logger.warn({ containerName }, 'Issuing docker kill to container');
     const killProcess = spawn('docker', ['kill', containerName], {
       shell: false,
-      env: process.env,
+      env: dockerCliEnv(),
+      stdio: 'ignore',
     });
 
-    killProcess.on('close', () => {
+    const timer = setTimeout(() => {
+      killProcess.kill('SIGKILL');
+      logger.warn({ containerName }, 'Docker kill exceeded the cleanup deadline');
       resolve();
+    }, 3000);
+    timer.unref();
+
+    function finish() {
+      clearTimeout(timer);
+      resolve();
+    }
+
+    killProcess.once('close', (code) => {
+      if (code !== 0) logger.warn({ containerName, code }, 'Docker kill did not complete');
+      finish();
     });
 
-    killProcess.on('error', (err: Error) => {
-      logger.warn({ err: err.message, containerName }, 'Failed to issue docker kill');
-      resolve();
+    killProcess.once('error', () => {
+      logger.warn({ containerName }, 'Failed to issue docker kill');
+      finish();
     });
   });
 }
@@ -90,9 +132,12 @@ export function buildStage1DockerArgs(options: {
   image: string;
   memoryLimit: string;
   commandArgs: string[];
+  entrypoint?: string;
+  workspaceVolume?: string;
   homeTmpfs?: string;
   extraEnv?: Record<string, string>;
   extraMounts?: DockerVolumeMount[];
+  trivyCache?: boolean;
 }): string[] {
   const {
     containerName,
@@ -101,9 +146,12 @@ export function buildStage1DockerArgs(options: {
     image,
     memoryLimit,
     commandArgs,
+    entrypoint,
+    workspaceVolume,
     homeTmpfs,
     extraEnv,
     extraMounts,
+    trivyCache,
   } = options;
 
   // Resolve absolute paths
@@ -112,10 +160,12 @@ export function buildStage1DockerArgs(options: {
   const args: string[] = [
     'run',
     '--rm',
+    '--pull=never',
+    '--log-driver=none',
     '--name', containerName,
     '--network=none',
     '--read-only',
-    '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
+    '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m',
   ];
 
   // User home tmpfs
@@ -123,13 +173,14 @@ export function buildStage1DockerArgs(options: {
     args.push('--tmpfs', homeTmpfs);
   } else {
     // Default Semgrep home tmpfs
-    args.push('--tmpfs', '/home/semgrep:rw,noexec,nosuid,size=32m');
+    args.push('--tmpfs', '/home/semgrep:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000');
   }
 
+  const { uid, gid } = trivyCache ? getTrivyScannerIdentity() : { uid: 1000, gid: 1000 };
   args.push(
     '--security-opt=no-new-privileges',
     '--cap-drop=ALL',
-    '--user', '1000:1000',
+    '--user', `${uid}:${gid}`,
     '--cpus=1',
     '--memory', memoryLimit,
     '--pids-limit=256'
@@ -148,23 +199,43 @@ export function buildStage1DockerArgs(options: {
     );
   }
 
-  // Workspace mount (always read-only)
-  args.push('-v', `${resolvedWorkspace}:/src:ro`);
+  if (workspaceVolume) {
+    const subpath = path.relative(getWorkspaceBaseDir(), resolvedWorkspace);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(subpath)) {
+      throw new Error('Scanner workspace must be a direct child of the shared volume root');
+    }
+    args.push(
+      '--mount',
+      `type=volume,src=${validateVolumeName(workspaceVolume)},dst=/src,volume-subpath=${subpath},volume-nocopy,readonly`
+    );
+  } else {
+    args.push('--mount', `type=bind,src=${validateMountValue(resolvedWorkspace)},dst=/src,readonly`);
+  }
 
   if (rulesPath) {
-    const resolvedRules = path.resolve(rulesPath);
-    args.push('-v', `${resolvedRules}:/rules:ro`);
+    const resolvedRules = validateMountValue(path.resolve(rulesPath));
+    args.push('--mount', `type=bind,src=${resolvedRules},dst=/rules,readonly`);
   }
 
-  // Additional read-only mounts (e.g. Trivy DB)
-  if (extraMounts) {
-    for (const m of extraMounts) {
-      const resolved = path.resolve(m.source);
-      const mode = m.readonly ?? true ? 'ro' : 'rw';
-      args.push('-v', `${resolved}:${m.target}:${mode}`);
-    }
+  for (const mount of extraMounts ?? []) {
+    const type = mount.type ?? 'bind';
+    const source = type === 'bind'
+      ? validateMountValue(path.resolve(mount.source))
+      : validateVolumeName(mount.source);
+    const volumeOptions = type === 'volume' ? ',volume-nocopy' : '';
+    args.push('--mount', `type=${type},src=${source},dst=${validateMountValue(mount.target)}${volumeOptions},readonly`);
   }
 
+  if (trivyCache) {
+    const cachePath = getTrivyCachePath(resolvedWorkspace);
+    const cacheMount = workspaceVolume
+      ? `type=volume,src=${validateVolumeName(workspaceVolume)},dst=${TRIVY_CACHE_MOUNT},volume-subpath=${path.basename(cachePath)},volume-nocopy`
+      : `type=bind,src=${validateMountValue(cachePath)},dst=${TRIVY_CACHE_MOUNT}`;
+    args.push('--mount', cacheMount);
+    args.push('--ulimit', `fsize=${TRIVY_CACHE_FILE_LIMIT}:${TRIVY_CACHE_FILE_LIMIT}`);
+  }
+
+  if (entrypoint) args.push('--entrypoint', entrypoint);
   args.push('-w', '/src');
   args.push(image);
   args.push(...commandArgs);
@@ -201,12 +272,27 @@ export async function runDockerScanner(
       '/src',
     ],
     timeoutMs = env.SEMGREP_TIMEOUT_MS,
+    signal,
+    entrypoint,
     memoryLimit = env.SEMGREP_MEMORY_LIMIT,
     maxStdoutBytes = env.MAX_SCANNER_STDOUT_BYTES,
     homeTmpfs,
     extraEnv,
     extraMounts,
+    trivyCache,
   } = options;
+
+  const workspaceVolume = env.SCAN_WORKSPACE_VOLUME;
+  const remoteDaemon = Boolean(
+    (process.env.DOCKER_HOST && !process.env.DOCKER_HOST.startsWith('unix:')) ||
+    (process.env.DOCKER_CONTEXT && process.env.DOCKER_CONTEXT !== 'default')
+  );
+  if ((remoteDaemon || workspaceVolume) &&
+      (!workspaceVolume || rulesPath || extraMounts?.some((mount) => mount.type !== 'volume'))) {
+    throw new Error('Scanner containers require shared volumes and image-bundled rules with a remote Docker daemon');
+  }
+  if (trivyCache && scannerName !== 'trivy') throw new Error('Writable cache is only available to Trivy');
+  if (signal?.aborted) throw new ScannerTimeoutError('Scanner execution cancelled');
 
   const containerName = `saferepo-scan-${scanId}-${scannerName}`;
   const startTime = Date.now();
@@ -218,9 +304,12 @@ export async function runDockerScanner(
     image,
     memoryLimit,
     commandArgs,
+    entrypoint,
+    workspaceVolume,
     homeTmpfs,
     extraEnv,
     extraMounts,
+    trivyCache,
   });
 
   logger.info(
@@ -229,154 +318,82 @@ export async function runDockerScanner(
   );
 
   return new Promise<RunDockerScannerResult>((resolve, reject) => {
-    let childProcess: ChildProcess | null = null;
-    let stdoutBuffer = '';
-    let stderrBuffer = '';
+    let finished = false;
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
     let totalStdoutBytes = 0;
-    let isTerminated = false;
-    let timer: NodeJS.Timeout | null = null;
-
-    const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
-
-    // 1. Timeout Controller
-    timer = setTimeout(async () => {
-      if (isTerminated) return;
-      isTerminated = true;
-      cleanup();
-
-      logger.error(
-        { scanId, scanner: scannerName, timeoutMs },
-        'Scanner execution exceeded timeout limit'
-      );
-
-      await killDockerContainer(containerName);
-
-      if (childProcess) {
-        try {
-          childProcess.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
-
-      reject(new ScannerTimeoutError(`Scanner execution timed out after ${timeoutMs / 1000}s`));
-    }, timeoutMs);
-
-    let proc: ChildProcess;
-    try {
-      // 2. Spawn Docker CLI directly without shell
-      proc = spawn('docker', dockerArgs, {
-        shell: false,
-        env: process.env,
-      });
-      childProcess = proc;
-    } catch (err) {
-      cleanup();
-      reject(err);
-      return;
-    }
-
-    // 3. Stream reader for stdout with buffer size limit
-    proc.stdout?.on('data', (chunk: Buffer) => {
-      if (isTerminated) return;
-      totalStdoutBytes += chunk.length;
-
-      if (totalStdoutBytes > maxStdoutBytes) {
-        isTerminated = true;
-        cleanup();
-
-        logger.error(
-          { scanId, scanner: scannerName, totalStdoutBytes, maxStdoutBytes },
-          'Scanner stdout exceeded maximum allowed byte limit'
-        );
-
-        proc.stdout?.destroy();
-        proc.stderr?.destroy();
-
-        void killDockerContainer(containerName).finally(() => {
-          try {
-            proc.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          reject(
-            new OutputSizeExceededError(
-              `Scanner output exceeded maximum allowed size of ${(maxStdoutBytes / 1024 / 1024).toFixed(1)} MB`
-            )
-          );
-        });
-        return;
-      }
-
-      stdoutBuffer += chunk.toString('utf-8');
-    });
-
     let totalStderrBytes = 0;
 
-    // 4. Stream reader for stderr with buffer size limit
-    proc.stderr?.on('data', (chunk: Buffer) => {
-      if (isTerminated) return;
-      totalStderrBytes += chunk.length;
+    function release() {
+      finished = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+    }
 
-      if (totalStderrBytes > maxStdoutBytes) {
-        isTerminated = true;
-        cleanup();
+    function stop(error: Error) {
+      if (finished) return;
+      release();
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+      proc.kill('SIGKILL');
+      void killDockerContainer(containerName).catch(() => {
+        logger.warn({ containerName }, 'Failed to start Docker cleanup');
+      }).finally(() => reject(error));
+    }
 
-        logger.error(
-          { scanId, scanner: scannerName, totalStderrBytes, maxStdoutBytes },
-          'Scanner stderr exceeded maximum allowed byte limit'
-        );
+    function cancel() {
+      stop(new ScannerTimeoutError('Scanner execution cancelled'));
+    }
 
-        proc.stdout?.destroy();
-        proc.stderr?.destroy();
+    const proc = spawn('docker', dockerArgs, { shell: false, env: dockerCliEnv() });
+    const timer = setTimeout(() => {
+      stop(new ScannerTimeoutError(`Scanner execution timed out after ${timeoutMs / 1000}s`));
+    }, timeoutMs);
+    signal?.addEventListener('abort', cancel, { once: true });
 
-        void killDockerContainer(containerName).finally(() => {
-          try {
-            proc.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          reject(
-            new OutputSizeExceededError(
-              `Scanner stderr exceeded maximum allowed size of ${(maxStdoutBytes / 1024 / 1024).toFixed(1)} MB`
-            )
-          );
-        });
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      if (finished) return;
+      totalStdoutBytes += chunk.length;
+      if (totalStdoutBytes > maxStdoutBytes) {
+        stop(new OutputSizeExceededError('Scanner stdout exceeded the configured size limit'));
         return;
       }
-
-      stderrBuffer += chunk.toString('utf-8');
+      stdout.push(chunk);
     });
 
-    proc.on('error', (err: Error) => {
-      if (isTerminated) return;
-      isTerminated = true;
-      cleanup();
-      logger.error({ scanId, scanner: scannerName, error: err.message }, 'Docker spawn process error');
+    proc.stderr?.on('data', (chunk: Buffer) => {
+      if (finished) return;
+      totalStderrBytes += chunk.length;
+      if (totalStderrBytes > maxStdoutBytes) {
+        stop(new OutputSizeExceededError('Scanner stderr exceeded the configured size limit'));
+        return;
+      }
+      stderr.push(chunk);
+    });
+
+    proc.once('error', (err: Error) => {
+      if (finished) return;
+      release();
       reject(err);
     });
 
-    proc.on('close', (code: number | null) => {
-      if (isTerminated) return;
-      isTerminated = true;
-      cleanup();
+    proc.once('close', (exitCode: number | null) => {
+      if (finished) return;
+      if (exitCode === null) {
+        stop(new Error('Docker scanner did not exit normally'));
+        return;
+      }
+      release();
 
       const durationMs = Date.now() - startTime;
-      const exitCode = code ?? 0;
-
       logger.info(
         { scanId, scanner: scannerName, exitCode, durationMs, stdoutBytes: totalStdoutBytes },
         'Docker scanner container exited'
       );
 
       resolve({
-        stdout: stdoutBuffer,
-        stderr: stderrBuffer,
+        stdout: Buffer.concat(stdout, totalStdoutBytes).toString('utf-8'),
+        stderr: Buffer.concat(stderr, totalStderrBytes).toString('utf-8'),
         exitCode,
         durationMs,
       });

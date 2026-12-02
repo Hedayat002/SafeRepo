@@ -29,13 +29,45 @@ export function getWorkspaceBaseDir(): string {
  */
 export async function createWorkspace(scanId: string): Promise<string> {
   const baseDir = getWorkspaceBaseDir();
-  const workspacePath = path.join(baseDir, scanId);
-
-  // Create base directory and scan directory if not present
-  await fs.mkdir(workspacePath, { recursive: true });
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(scanId)) {
+    throw new Error('Invalid scan workspace identifier');
+  }
+  await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
+  const workspacePath = await fs.mkdtemp(path.join(baseDir, `${scanId}-`));
+  // The scanner runs as UID 1000 and sees only this read-only volume subpath.
+  await fs.chmod(workspacePath, 0o755);
 
   logger.debug({ scanId, workspacePath }, 'Created isolated scan workspace');
   return workspacePath;
+}
+
+const WORKSPACE_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]*-[a-zA-Z0-9]{6}$/;
+export const TRIVY_CACHE_MOUNT = '/saferepo-trivy-cache';
+export const TRIVY_CACHE_FILE_LIMIT = 2 * 1024 * 1024 * 1024;
+
+export function getTrivyCachePath(workspacePath: string): string {
+  const baseDir = getWorkspaceBaseDir();
+  const name = path.relative(baseDir, path.resolve(workspacePath));
+  if (!WORKSPACE_NAME.test(name)) {
+    throw new Error('Invalid workspace path for Trivy cache');
+  }
+  return path.join(baseDir, `${name}-trivy-cache`);
+}
+
+export function getTrivyScannerIdentity(): { uid: number; gid: number } {
+  const workerUid = process.getuid?.();
+  const workerGid = process.getgid?.();
+  if (workerUid === undefined || workerGid === undefined) {
+    throw new Error('Trivy cache requires a Linux worker');
+  }
+  // The worker owns the cache directory. Trivy shares only its group, so
+  // it can update the database file without creating new disk-backed files.
+  return { uid: workerUid === 1000 ? 1001 : 1000, gid: workerGid };
+}
+
+async function removeWorkspaceContents(workspacePath: string): Promise<void> {
+  await fs.rm(getTrivyCachePath(workspacePath), { recursive: true, force: true });
+  await fs.rm(workspacePath, { recursive: true, force: true });
 }
 
 /**
@@ -46,8 +78,8 @@ export async function cleanupWorkspace(workspacePath: string): Promise<void> {
     const baseDir = getWorkspaceBaseDir();
     const resolvedPath = path.resolve(workspacePath);
 
-    // Guard: Ensure we never delete outside the workspace base dir
-    if (!resolvedPath.startsWith(baseDir)) {
+    const name = path.relative(baseDir, resolvedPath);
+    if (!WORKSPACE_NAME.test(name)) {
       logger.error(
         { workspacePath, baseDir },
         'Attempted to delete directory outside workspace base path'
@@ -55,7 +87,7 @@ export async function cleanupWorkspace(workspacePath: string): Promise<void> {
       throw new Error('Unsafe workspace deletion attempt');
     }
 
-    await fs.rm(resolvedPath, { recursive: true, force: true });
+    await removeWorkspaceContents(resolvedPath);
     logger.debug({ workspacePath: resolvedPath }, 'Cleaned up scan workspace');
   } catch (err) {
     logger.warn({ err, workspacePath }, 'Failed to cleanly remove workspace');
@@ -73,6 +105,10 @@ export async function cleanupWorkspace(workspacePath: string): Promise<void> {
 export async function validateWorkspaceSymlinks(workspacePath: string): Promise<void> {
   const resolvedBase = await fs.realpath(workspacePath);
 
+  function isWithinWorkspace(filePath: string): boolean {
+    return filePath === resolvedBase || filePath.startsWith(resolvedBase + path.sep);
+  }
+
   async function checkDir(currentDir: string): Promise<void> {
     const entries = await fs.readdir(currentDir, { withFileTypes: true });
 
@@ -80,23 +116,19 @@ export async function validateWorkspaceSymlinks(workspacePath: string): Promise<
       const fullPath = path.join(currentDir, entry.name);
 
       if (entry.isSymbolicLink()) {
-        try {
-          const resolvedTarget = await fs.realpath(fullPath);
+        const target = await fs.readlink(fullPath);
+        const lexicalTarget = path.resolve(path.dirname(fullPath), target);
+        if (path.isAbsolute(target) || !isWithinWorkspace(lexicalTarget)) {
+          throw new Error('Malicious symlink escape detected');
+        }
 
-          // Check if resolved link escapes workspace
-          if (!resolvedTarget.startsWith(resolvedBase + path.sep) && resolvedTarget !== resolvedBase) {
-            throw new Error(
-              `Malicious symlink escape detected: ${entry.name} resolves to ${resolvedTarget}`
-            );
+        // A relative link can also escape via an intermediate symlink.
+        try {
+          if (!isWithinWorkspace(await fs.realpath(fullPath))) {
+            throw new Error('Malicious symlink escape detected');
           }
-        } catch (err: unknown) {
-          // Broken symlink or escape error
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes('Malicious symlink escape')) {
-            throw err;
-          }
-          // Broken internal symlinks are not fatal, but log warning
-          logger.debug({ fullPath, error: msg }, 'Ignoring unresolvable/broken symlink in repository');
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
         }
       } else if (entry.isDirectory()) {
         // Skip .git directory traversal for performance
@@ -130,12 +162,12 @@ export async function cleanupOrphanedWorkspaces(maxAgeMs = 3_600_000): Promise<n
     const now = Date.now();
 
     for (const entry of entries) {
-      if (entry.isDirectory()) {
+      if (entry.isDirectory() && /^[a-f0-9]{24}-[a-zA-Z0-9]{6}$/.test(entry.name)) {
         const dirPath = path.join(baseDir, entry.name);
         try {
           const stats = await fs.stat(dirPath);
-          if (now - stats.mtimeMs >= maxAgeMs) {
-            await fs.rm(dirPath, { recursive: true, force: true });
+          if (now - Math.floor(stats.mtimeMs) >= maxAgeMs) {
+            await removeWorkspaceContents(dirPath);
             cleanedCount++;
             logger.info({ dirPath }, 'Cleaned orphaned workspace');
           }

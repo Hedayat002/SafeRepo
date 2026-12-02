@@ -11,6 +11,7 @@ import type { GitHubUserProfile, GitHubRepository } from '@/types';
  *
  * GitHub App Minimum Permissions Required:
  * - Repository metadata: Read-only (list repos, fetch metadata)
+ * - Repository contents: Read-only (clone private repositories)
  * - Account (user profile): Read-only (username, avatar, email)
  */
 
@@ -44,9 +45,14 @@ export function getGitHubAppAuthUrl(state: string): string {
  * Exchange an authorization code for a user access token.
  * Server-side only — client secret never exposed.
  */
-export async function exchangeCodeForToken(code: string): Promise<string> {
+export async function exchangeCodeForToken(
+  code: string
+): Promise<{ accessToken: string; expiresAt?: Date }> {
+  const requestedAt = Date.now();
   const response = await fetch(`${GITHUB_AUTH_BASE}/login/oauth/access_token`, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -63,14 +69,20 @@ export async function exchangeCodeForToken(code: string): Promise<string> {
     throw new Error('Failed to exchange authorization code for token');
   }
 
-  const data = (await response.json()) as { access_token?: string; error?: string };
+  const data = (await response.json()) as { access_token?: unknown; error?: unknown; expires_in?: unknown };
 
-  if (data.error || !data.access_token) {
-    logger.error({ error: data.error }, 'GitHub token exchange returned error');
-    throw new Error(`GitHub OAuth error: ${data.error ?? 'No access token returned'}`);
+  if (data.error || typeof data.access_token !== 'string' || !data.access_token) {
+    logger.error('GitHub token exchange returned error');
+    throw new Error('GitHub OAuth token response was invalid');
   }
 
-  return data.access_token;
+  if (data.expires_in === undefined) return { accessToken: data.access_token };
+  if (typeof data.expires_in !== 'number' || !Number.isSafeInteger(data.expires_in) || data.expires_in <= 0 ||
+      data.expires_in > (8.64e15 - requestedAt) / 1000) {
+    throw new Error('GitHub OAuth token expiration was invalid');
+  }
+
+  return { accessToken: data.access_token, expiresAt: new Date(requestedAt + data.expires_in * 1000) };
 }
 
 /**
@@ -79,6 +91,8 @@ export async function exchangeCodeForToken(code: string): Promise<string> {
  */
 export async function getGitHubUser(accessToken: string): Promise<GitHubUserProfile> {
   const response = await fetch(`${GITHUB_API_BASE}/user`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/vnd.github+json',
@@ -113,6 +127,8 @@ export async function getUserRepos(
   });
 
   const response = await fetch(`${GITHUB_API_BASE}/user/repos?${params.toString()}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/vnd.github+json',
@@ -150,7 +166,12 @@ export async function getRepo(
   owner: string,
   name: string
 ): Promise<GitHubRepository | null> {
+  if (![owner, name].every((part) => /^[a-zA-Z0-9._-]+$/.test(part) && part !== '.' && part !== '..')) {
+    return null;
+  }
   const response = await fetch(`${GITHUB_API_BASE}/repos/${owner}/${name}`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(15_000),
     headers: {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/vnd.github+json',

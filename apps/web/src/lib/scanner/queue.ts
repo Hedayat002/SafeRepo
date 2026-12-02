@@ -56,6 +56,7 @@ function generateWorkerId(): string {
 
 export interface EnqueueScanJobInput {
   userId: string | import('mongoose').Types.ObjectId;
+  credentialSessionId?: string;
   repositoryOwner: string;
   repositoryName: string;
   repositoryUrl: string;
@@ -69,6 +70,7 @@ export interface EnqueueScanJobInput {
 export async function enqueueScanJob(input: EnqueueScanJobInput): Promise<IScan> {
   const scan = await Scan.create({
     userId: input.userId,
+    credentialSessionId: input.credentialSessionId,
     repositoryOwner: input.repositoryOwner,
     repositoryName: input.repositoryName,
     repositoryUrl: input.repositoryUrl,
@@ -97,7 +99,7 @@ export async function claimNextScanJob(workerId: string): Promise<IScan | null> 
       },
     },
     { sort: { createdAt: 1 }, returnDocument: 'after' }
-  );
+  ).select('+credentialSessionId');
   return scan as unknown as IScan | null;
 }
 
@@ -130,18 +132,10 @@ export async function updateScanHeartbeat(
  */
 export async function checkAndHandleScanCancellation(
   scanId: string,
-  workerId: string
+  workerId: string,
+  abortController?: AbortController
 ): Promise<boolean> {
-  const scan = await Scan.findOne({
-    _id: scanId,
-    workerId,
-    status: { $in: ['cloning', 'scanning', 'normalizing'] },
-    cancelRequested: true,
-  });
-
-  if (!scan) return false;
-
-  const result = await Scan.findOneAndUpdate(
+  const scan = await Scan.findOneAndUpdate(
     {
       _id: scanId,
       workerId,
@@ -158,13 +152,23 @@ export async function checkAndHandleScanCancellation(
     { returnDocument: 'after' }
   );
 
-  if (!result) return false;
+  if (!scan) return false;
 
+  abortController?.abort();
   logger.info({ scanId, workerId }, 'Active scan cancelled by worker');
 
-  // Purge partial findings
+  // Stop scanner containers before removing their inputs.
+  for (const scanner of DOCKER_SCANNERS) {
+    const containerName = `saferepo-scan-${scanId}-${scanner}`;
+    try {
+      await killDockerContainer(containerName);
+    } catch (err) {
+      logger.warn({ scanId, containerName, err }, 'Failed to kill container on cancellation');
+    }
+  }
+
   try {
-    await Finding.deleteMany({ scanId: scan._id });
+    await Finding.deleteMany({ scanId: scan._id, userId: scan.userId });
   } catch (err) {
     logger.warn({ scanId, err }, 'Failed to purge partial findings on cancellation');
   }
@@ -175,16 +179,6 @@ export async function checkAndHandleScanCancellation(
       await cleanupWorkspace(scan.workspacePath);
     } catch (err) {
       logger.warn({ scanId, err }, 'Failed to clean workspace on cancellation');
-    }
-  }
-
-  // Kill active Docker containers
-  for (const scanner of DOCKER_SCANNERS) {
-    const containerName = `saferepo-scan-${scanId}-${scanner}`;
-    try {
-      await killDockerContainer(containerName);
-    } catch (err) {
-      logger.warn({ scanId, containerName, err }, 'Failed to kill container on cancellation');
     }
   }
 
@@ -213,6 +207,7 @@ export async function transitionScanStatus(
       _id: scanId,
       workerId,
       status: fromStatus,
+      cancelRequested: { $ne: true },
     } as Record<string, unknown>,
     { $set: update },
     { returnDocument: 'after' }
@@ -353,19 +348,22 @@ export function createScanWorker(
   let isShuttingDown = false;
   let isStarted = false;
   let activeScans = 0;
+  let claimInProgress = false;
   let pollTimer: NodeJS.Timeout | null = null;
   let reconcileTimer: NodeJS.Timeout | null = null;
   let retentionTimer: NodeJS.Timeout | null = null;
   const heartbeatTimers = new Map<string, NodeJS.Timeout>();
 
   function startHeartbeat(scanId: string, abortController?: AbortController): void {
+    let checking = false;
     const timer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
         // Check for cancellation requested by user
-        const wasCancelled = await checkAndHandleScanCancellation(scanId, workerId);
+        const wasCancelled = await checkAndHandleScanCancellation(scanId, workerId, abortController);
         if (wasCancelled) {
           logger.info({ scanId, workerId }, 'Heartbeat detected cancellation requested — aborted scan');
-          abortController?.abort();
           stopHeartbeat(scanId);
           return;
         }
@@ -373,10 +371,13 @@ export function createScanWorker(
         const success = await updateScanHeartbeat(scanId, workerId);
         if (!success) {
           logger.warn({ scanId, workerId }, 'Heartbeat update failed — lease lost');
+          abortController?.abort();
           stopHeartbeat(scanId);
         }
       } catch (err) {
         logger.warn({ scanId, err }, 'Heartbeat update error');
+      } finally {
+        checking = false;
       }
     }, config.heartbeatIntervalMs);
     timer.unref();
@@ -393,8 +394,8 @@ export function createScanWorker(
   }
 
   async function pollAndClaim(): Promise<void> {
-    if (isShuttingDown) return;
-    if (activeScans >= config.maxConcurrentScans) return;
+    if (isShuttingDown || claimInProgress || activeScans >= config.maxConcurrentScans) return;
+    claimInProgress = true;
 
     try {
       const scan = await claimNextScanJob(workerId);
@@ -434,6 +435,8 @@ export function createScanWorker(
         { err: err instanceof Error ? err.message : String(err) },
         'Error during poll/claim cycle'
       );
+    } finally {
+      claimInProgress = false;
     }
   }
 

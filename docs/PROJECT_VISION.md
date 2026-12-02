@@ -38,7 +38,7 @@ User → SafeRepo → GitHub Repository → Isolated Docker Scanner → Security
 1. Authentication (GitHub App)
 2. Connect GitHub and select a repository
 3. Safely acquire repository contents
-4. Scan in isolated Docker environment (Semgrep, Trivy, Gitleaks, OSV, npm audit, pip-audit)
+4. Scan in isolated Docker environment (Semgrep, Trivy, Gitleaks, and OSV)
 5. Normalize findings into a unified structure
 6. Display actionable security dashboard
 

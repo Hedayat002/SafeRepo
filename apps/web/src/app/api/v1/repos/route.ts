@@ -14,9 +14,8 @@ import { checkRateLimit, RATE_LIMITS, applyRateLimitHeaders } from '@/lib/rate-l
  */
 export async function GET(request: NextRequest): Promise<NextResponse> {
   try {
-    // Rate limiting
-    const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-    const rateLimitResult = checkRateLimit(`api:${ip}`, RATE_LIMITS.api);
+    const { user, githubAccessToken } = await requireAuth();
+    const rateLimitResult = checkRateLimit(`api:${user._id.toString()}`, RATE_LIMITS.api);
 
     if (!rateLimitResult.allowed) {
       const response = NextResponse.json(
@@ -26,9 +25,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       applyRateLimitHeaders(response.headers, rateLimitResult);
       return response;
     }
-
-    // Authentication
-    const { githubAccessToken } = await requireAuth();
 
     // Validate query params
     const searchParams = Object.fromEntries(request.nextUrl.searchParams);

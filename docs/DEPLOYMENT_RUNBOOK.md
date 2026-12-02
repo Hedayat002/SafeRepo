@@ -51,7 +51,7 @@ SafeRepo employs a decoupled, multi-tier architecture that isolates internet-fac
 │ MongoDB Database (saferepo-mongo: mongo:7.0.18-jammy or MongoDB Atlas)          │
 │ • Stores users, sessions, scans, and normalized findings                        │
 │ • Port 27017 is internal-only (UNPUBLISHED to host)                             │
-│ • Persistent volume: mongodata:/data/db                                         │
+│ • Embedded profile volume: mongo_authenticated_data:/data/db                   │
 └────────────────────────────────────────▲────────────────────────────────────────┘
                                          │ (Claims scan jobs via atomic queue)
                                          │ (backend-net)
@@ -255,14 +255,21 @@ HOSTNAME=0.0.0.0
 NEXT_TELEMETRY_DISABLED=1
 
 # Application Ingress URLs (Replace with your actual production domain)
+CADDY_SITE_ADDRESS=<YOUR_DOMAIN>
 NEXT_PUBLIC_APP_URL=https://<YOUR_DOMAIN>
 ALLOWED_ORIGINS=https://<YOUR_DOMAIN>
+# Independent token shared by Caddy and web. Generate with openssl rand -hex 32.
+SAFEREPO_INGRESS_TOKEN=REPLACE_WITH_RANDOM_64_CHARACTER_LOWERCASE_HEX_TOKEN
 
 # Database Connection (Choice A: Atlas or Choice B: Local Container)
 # Choice A: MongoDB Atlas (Recommended):
 # MONGODB_URI=mongodb+srv://saferepo_app:<STRONG_DB_PASSWORD>@<CLUSTER>.mongodb.net/saferepo?retryWrites=true&w=majority
-# Choice B: Local Mongo Container:
-MONGODB_URI=mongodb://mongo:27017/saferepo
+# Choice B: Fresh authenticated embedded MongoDB profile:
+# MONGODB_URI=mongodb://saferepo_app:<URL_ENCODED_APP_PASSWORD>@mongo:27017/saferepo?authSource=saferepo
+# SAFEREPO_MONGO_ROOT_USER=saferepo_admin
+# SAFEREPO_MONGO_ROOT_PASSWORD=REPLACE_WITH_ADMIN_PASSWORD
+# SAFEREPO_MONGO_APP_USER=saferepo_app
+# SAFEREPO_MONGO_APP_PASSWORD=REPLACE_WITH_DIFFERENT_APP_PASSWORD
 
 # Session Authentication (Generate using: openssl rand -base64 32)
 SESSION_SECRET=REPLACE_WITH_MINIMUM_32_CHAR_CRYPTOGRAPHIC_SECRET_KEY
@@ -271,6 +278,9 @@ SESSION_SECRET=REPLACE_WITH_MINIMUM_32_CHAR_CRYPTOGRAPHIC_SECRET_KEY
 GITHUB_APP_ID=123456
 GITHUB_CLIENT_ID=Iv1.xxxxxxxxxxxxxxxx
 GITHUB_CLIENT_SECRET=REPLACE_WITH_REAL_GITHUB_APP_CLIENT_SECRET
+# Independent AES key material; generate each key with openssl rand -base64 32.
+GITHUB_TOKEN_ACTIVE_KEY_ID=key-1
+GITHUB_TOKEN_ENCRYPTION_KEYS=key-1:REPLACE_WITH_BASE64_KEY
 
 # Operational Limits & Retention Policies
 SCAN_RETENTION_DAYS=90
@@ -279,7 +289,7 @@ MAX_CONCURRENT_SCANS=1
 SCAN_TIMEOUT_SECONDS=300
 
 # Scanner Engine Container Images (Strictly Pinned)
-SEMGREP_IMAGE=semgrep/semgrep:1.100.0
+SEMGREP_IMAGE=saferepo-semgrep:1.100.0-rules1
 TRIVY_IMAGE=aquasec/trivy:0.59.1
 GITLEAKS_IMAGE=zricethezav/gitleaks:v8.24.0
 OSV_API_URL=https://api.osv.dev/v1/querybatch
@@ -296,20 +306,24 @@ OSV_API_URL=https://api.osv.dev/v1/querybatch
 1. **GitHub App Client Secret:**
    - Navigate to GitHub App settings -> Generate new client secret.
    - Update `GITHUB_CLIENT_SECRET` in `/opt/saferepo/.env.production`.
-   - Restart the web tier: `docker compose -f docker-compose.prod.yml restart web`.
+   - Recreate the web tier with the updated environment after deployment approval.
    - Confirm successful login via OAuth callback.
    - Revoke the old client secret in GitHub App settings.
-2. **Session Encryption Secret:**
-   - Generate a fresh 32-byte secret: `openssl rand -base64 32`.
-   - Update `SESSION_SECRET` in `/opt/saferepo/.env.production`.
-   - Restart the web tier: `docker compose -f docker-compose.prod.yml restart web`.
-   - *Note: Rotating `SESSION_SECRET` invalidates active user sessions, requiring users to log in again.*
+2. **GitHub token encryption keys**
+   - Generate a fresh 32-byte key with `openssl rand -base64 32` and give it a new key identifier.
+   - Add it to `GITHUB_TOKEN_ENCRYPTION_KEYS` on both web and worker, preserving unexpired keys.
+   - Set `GITHUB_TOKEN_ACTIVE_KEY_ID` to the new identifier and recreate both service containers with the updated environment after deployment approval.
+   - Retire old keys after the sessions using them expire. Legacy plaintext sessions require users to sign in again.
 3. **Database Credentials:**
    - Create a new database user in MongoDB Atlas with `readWrite` permissions on `saferepo`.
    - Update `MONGODB_URI` in `/opt/saferepo/.env.production`.
-   - Restart web and worker services: `docker compose -f docker-compose.prod.yml restart web worker`.
+   - Recreate web and worker with the updated environment after deployment approval.
    - Verify health via `/api/health`.
    - Delete the old database user in MongoDB Atlas.
+4. **Ingress token**
+   - Generate another independent token with `openssl rand -hex 32`.
+   - Update `SAFEREPO_INGRESS_TOKEN` and recreate Caddy and web together after deployment approval.
+   - Verify OAuth initiation over HTTPS through Caddy after both services have the same token.
 
 ---
 
@@ -318,6 +332,10 @@ OSV_API_URL=https://api.osv.dev/v1/querybatch
 SafeRepo supports two database architectures for the 100-user beta:
 
 ### Option A: MongoDB Atlas (Managed Cloud Database — Recommended)
+The stock worker egress policy permits GitHub and OSV HTTPS only. An external
+MongoDB deployment requires separately approved network reachability for both
+web and worker before this option can be used.
+
 1. **Cluster Provisioning:** Provision a cluster in the cloud region closest to your host. Select an appropriate tier (e.g. M0 free tier for initial testing, M10+ dedicated cluster for production beta) according to your project's storage and throughput requirements. Consult the MongoDB Atlas portal for current instance specifications.
 2. **Least-Privilege Database User:**
    - In Atlas -> **Database Access** -> **Add New Database User**.
@@ -334,9 +352,13 @@ SafeRepo supports two database architectures for the 100-user beta:
 5. **Backups & Monitoring:** Atlas automatically performs continuous snapshots and point-in-time recovery. Monitor connection counts and query latency in Atlas Cloud Monitoring.
 
 ### Option B: Self-Hosted MongoDB 7 (Single-Host Container)
-The provided `docker-compose.prod.yml` includes an internal `mongo:7.0.18-jammy` service.
+The optional `embedded-mongo` profile enables an authenticated internal
+service derived from `mongo:7.0.18-jammy`. Set all four embedded MongoDB variables from the
+example and set `MONGODB_URI` to the authenticated application user URI.
+
 - **Network Isolation:** The container attaches only to internal `backend-net`. Port 27017 is **NOT published to the host**.
-- **Data Persistence:** Database files are persisted in the named Docker volume `mongodata:/data/db`.
+- **Data Persistence** uses the dedicated `mongo_authenticated_data` volume. Initialization applies only to a fresh volume. Preserving data from an existing environment requires a separately reviewed migration.
+- **Privileges** are limited to `readWrite` on `saferepo` for the web and worker account. Reserve the root account for administrative maintenance.
 - **Manual Backups:** Backups must be scheduled using `mongodump` as detailed in Section 16.
 - **Security Rule:** Self-hosted MongoDB must remain private to `backend-net`. Never add a `ports: ["27017:27017"]` mapping.
 
@@ -381,20 +403,28 @@ SafeRepo services are defined in `docker-compose.prod.yml`:
 | **`web`** | `saferepo-web` | `saferepo-web:0.9.0` | `web-net`, `backend-net` | Non-root `nextjs` (UID 1001), port 3000 internal, zero Docker access |
 | **`worker`** | `saferepo-worker` | `saferepo-worker:0.9.0` | `backend-net`, `worker-proxy-net` | Non-root `workeruser` (UID 1001), workspace `0700`, no daemon |
 | **`docker-proxy`** | `saferepo-docker-proxy` | `tecnativa/docker-socket-proxy:0.1.1` | `worker-proxy-net` | `/var/run/docker.sock:ro`, port 2375 internal, API filtering |
-| **`mongo`** | `saferepo-mongo` | `mongo:7.0.18-jammy` | `backend-net` | Port 27017 internal, persistent volume `mongodata` |
+| **`mongo`** | Compose-generated name | `saferepo-mongo:7.0.18` | `backend-net` | Opt-in profile, authenticated port 27017 internal, persistent volume `mongo_authenticated_data` |
 
 ### Pinned Scanner Images
 The scan worker orchestrates three pinned scanner images to perform isolated analysis:
-1. **SAST:** `semgrep/semgrep:1.100.0`
+1. **SAST:** `saferepo-semgrep:1.100.0-rules1`, built from `semgrep/semgrep:1.100.0` with version-controlled rules
 2. **SCA:** `aquasec/trivy:0.59.1`
 3. **Secrets:** `zricethezav/gitleaks:v8.24.0`
 
-### Preloading Scanner Images
-To prevent on-demand pull delays and network timeouts during scan execution, pre-cache all scanner images using the provided scripts:
-- **Linux / Bash:** `./scripts/preload-scanners.sh`
-- **Windows / PowerShell:** `powershell -ExecutionPolicy Bypass -File scripts/preload-scanners.ps1`
+### Preparing Scanner Images and the Offline Database
 
-*Note: These scripts pull images and inspect metadata only; they do not execute scanner containers. Scanner versions are pinned and must not be changed without validation.*
+After deployment approval, build the Semgrep image from the recovery checkout and preload the pinned scanner images on the worker's Docker host.
+
+```bash
+docker build --file apps/web/Dockerfile.semgrep --tag saferepo-semgrep:1.100.0-rules1 .
+docker pull aquasec/trivy:0.59.1
+docker pull zricethezav/gitleaks:v8.24.0
+```
+
+Provision a fresh Trivy cache with the pinned Trivy image in a trusted maintenance container. Use `image --download-db-only --cache-dir /cache` with the designated `<compose-project>_saferepo_trivy_db` volume mounted to `/cache/db`. Only this maintenance operation needs registry connectivity. Refresh the offline database with the worker stopped and confirm both `trivy.db` and `metadata.json` are present. The worker reads the provisioned cache from a read-only mount and stages a writable database file for each scanner invocation. Reserve up to 2 GiB of workspace disk per concurrent Trivy scan. A missing, stale, or oversized database produces a visible incomplete result.
+
+The worker mounts workspaces on its project-scoped named volume. Individual scanners receive a read-only mount of their own scan's subdirectory. The production Compose topology requires Docker Engine support for volume subpaths and Docker Compose support for `gw_priority` (Compose 2.33.1 or newer).
+The worker egress proxy permits HTTPS CONNECT to `github.com`, `api.github.com`, and `api.osv.dev`. The offline scanner containers use `--network=none`.
 
 ---
 
@@ -406,23 +436,17 @@ SafeRepo provides an automated, read-only pre-flight validation utility (`script
 - **Deterministic Read-Only Checks:** Operates without modifying files or making network requests.
 - **Compose Configuration Validation:** Confirms syntax, service definitions, network bindings, and resource constraints.
 - **Security Invariants:** Enforces that Web has zero Docker socket mounts, Worker has no direct socket mount, Docker proxy is read-only, and container ports are properly restricted.
-- **Image & Runtime Expectations:** Validates Dockerfiles for non-root users, verifies scanner image pinning, and checks `.env.production` schema conformance.
+- **Image & Runtime Expectations** cover Dockerfile identities, scanner image pinning, and the application's required variable names.
 
 ### Running Validation
-Execute the following non-destructive commands on the host:
+Validate Compose with the selected environment and profile. Use a synthetic
+environment when reviewing recovery changes in CI.
 ```bash
-# 1. Validate Docker Compose YAML syntax and variable interpolation
 docker compose -f docker-compose.prod.yml --env-file .env.production config -q
-
-# 2. Run SafeRepo pre-flight validation auditor
-npx --prefix apps/web tsx scripts/validate-production.ts
 ```
 
-**Expected Result:**
-```text
-SUMMARY: 49 PASSED  │  0 WARNINGS  │  0 FAILED
-```
-*Do not proceed with deployment if any check reports a failure.*
+The command exits successfully when the configuration is valid. Resolve any
+reported errors before proceeding.
 
 ---
 
@@ -475,16 +499,15 @@ ls -la /opt/saferepo/.env.production
 ```
 
 ### Step 4: Configuration Validation
-Execute Compose syntax validation and the pre-flight auditor:
+Validate the selected Compose profile:
 ```bash
 docker compose -f docker-compose.prod.yml --env-file .env.production config -q
-npx --prefix apps/web tsx scripts/validate-production.ts
 ```
 
 ### Step 5: Production Image Build
 Build the production Next.js Web and Scan Worker container images locally:
 ```bash
-docker compose -f docker-compose.prod.yml build
+docker compose -f docker-compose.prod.yml --env-file .env.production build
 ```
 Verify non-root execution:
 ```bash
@@ -503,24 +526,28 @@ Pre-cache the three pinned scanner images to the local Docker engine:
 *Confirm output reports: `SUMMARY: 3/3 PASSED | 0 FAILED`.*
 
 ### Step 7: Production Stack Startup
-Start all Compose services in detached mode:
+For an approved first startup with fresh embedded MongoDB storage, enable
+the `embedded-mongo` profile:
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.production up -d
+docker compose -f docker-compose.prod.yml --env-file .env.production --profile embedded-mongo up -d
 ```
 
 ### Step 8: Health Verification
 Check that containers are healthy and verify the internal health endpoint:
 ```bash
 docker compose -f docker-compose.prod.yml ps
-curl -i http://localhost:3000/api/health
 ```
+Inspect the Compose health status for web and the selected database service.
 
 ### Step 9: HTTP Smoke Test
 Execute the automated smoke test suite to verify HTTP contracts, security headers, and network isolation:
 ```bash
-SMOKE_BASE_URL="http://localhost:3000" npx --prefix apps/web tsx scripts/smoke-test.ts
+docker run --rm \
+  --mount type=bind,src="$PWD/scripts/smoke-test.ts",dst=/app/scripts/smoke-test.ts,readonly \
+  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" -e SMOKE_SKIP_INFRA=1 \
+  "$COMPOSE_PROJECT_NAME-tests" /app/node_modules/.bin/tsx /app/scripts/smoke-test.ts
 ```
-*Confirm output reports: `SUMMARY: 23 PASSED | 0 WARNINGS | 0 FAILED`.*
+Use the test runner image from [the Docker test guide](TESTING.md). Check the actual HTTP result and confirm there are zero failures. Validate the Compose manifest separately.
 
 ### Step 10: Operational Verification
 Verify from an external host that only ports 80 and 443 are reachable, and inspect initial application logs:
@@ -537,7 +564,7 @@ SafeRepo exposes a lightweight, unauthenticated health endpoint at `GET /api/hea
 
 **Verification Command:**
 ```bash
-curl -i http://localhost:3000/api/health
+Inspect the Compose health status for web and the selected database service.
 ```
 
 **Expected JSON Response:**
@@ -567,7 +594,10 @@ SafeRepo includes an automated HTTP smoke test suite that verifies live containe
 
 **Execution Command:**
 ```bash
-SMOKE_BASE_URL="http://localhost:3000" npx --prefix apps/web tsx scripts/smoke-test.ts
+docker run --rm \
+  --mount type=bind,src="$PWD/scripts/smoke-test.ts",dst=/app/scripts/smoke-test.ts,readonly \
+  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" -e SMOKE_SKIP_INFRA=1 \
+  "$COMPOSE_PROJECT_NAME-tests" /app/node_modules/.bin/tsx /app/scripts/smoke-test.ts
 ```
 
 **Configurable Options:**
@@ -606,26 +636,22 @@ SMOKE_BASE_URL="http://localhost:3000" npx --prefix apps/web tsx scripts/smoke-t
 Caddy serves as the public ingress gateway and automated TLS termination layer for SafeRepo.
 
 ### 13.1 Existing Caddy Configuration
-In the provided `docker-compose.prod.yml`, Caddy publishes host ports 80 and 443:
-```yaml
-ports:
-  - "80:80"
-  - "443:443"
-command: ["caddy", "reverse-proxy", "--from", ":80", "--to", "web:3000"]
-```
-By default, `--from :80` operates over plain HTTP on port 80. This configuration is suitable for local testing, staging, or environments behind an upstream cloud load balancer.
+Caddy publishes host ports 80 and 443 and reads `deploy/caddy/Caddyfile`.
+The production Compose configuration requires a site address and a
+32-byte ingress token represented as lowercase hex. Caddy sets the
+trusted metadata on OAuth initiation before forwarding the request.
+The application rejects production OAuth initiation without authenticated
+metadata. Deploy Caddy as the direct public ingress. Additional proxies
+change the IP seen by the rate limiter and require explicit trust review.
 
 ### 13.2 Configuring Production Domain TLS
-To enable automatic HTTPS on a public production host with a custom domain:
+To enable automatic HTTPS on an approved production host:
 1. Ensure your public DNS provider has an **A record** (and optional **AAAA record**) pointing `<YOUR_DOMAIN>` to the host VPS static public IP.
-2. In `docker-compose.prod.yml`, update the `caddy` command:
-   ```yaml
-   command: ["caddy", "reverse-proxy", "--from", "<YOUR_DOMAIN>", "--to", "web:3000"]
-   ```
-3. Restart Caddy to obtain certificates and initiate TLS termination:
-   ```bash
-   docker compose -f docker-compose.prod.yml restart caddy
-   ```
+2. Set `CADDY_SITE_ADDRESS` to the public hostname. Set `NEXT_PUBLIC_APP_URL`
+   and an entry in `ALLOWED_ORIGINS` to its exact HTTPS origin. Use
+   comma-separated exact origins when more than one is required.
+3. Recreate Caddy and web with the updated configuration after deployment
+   approval. Verify TLS and OAuth redirects through the public hostname.
 
 ### 13.3 TLS Behavior & Certificate Management
 - **Automatic Certificate Provisioning:** Caddy automatically negotiates and issues certificates via Let's Encrypt or ZeroSSL using ACME HTTP-01 and TLS-ALPN-01 challenges.
@@ -790,8 +816,11 @@ If a new deployment introduces unexpected regressions or operational failures, a
 5. **Verify Operational Health:**
    ```bash
    docker compose -f docker-compose.prod.yml ps
-   curl -i http://localhost:3000/api/health
-   SMOKE_BASE_URL="http://localhost:3000" npx --prefix apps/web tsx scripts/smoke-test.ts
+   Inspect the Compose health status for web and the selected database service.
+   docker run --rm \
+  --mount type=bind,src="$PWD/scripts/smoke-test.ts",dst=/app/scripts/smoke-test.ts,readonly \
+  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" -e SMOKE_SKIP_INFRA=1 \
+  "$COMPOSE_PROJECT_NAME-tests" /app/node_modules/.bin/tsx /app/scripts/smoke-test.ts
    ```
 
 ---

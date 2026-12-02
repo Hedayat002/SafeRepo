@@ -5,13 +5,13 @@ import { cookies } from 'next/headers';
 import { getSession } from '@/lib/session';
 import { connectDB } from '@/lib/db';
 import { Scan } from '@/models/scan';
-import { Finding } from '@/models/finding';
+import { readFindingsPage } from '@/lib/findings-query';
 import { scanIdParamSchema } from '@/lib/schemas';
 import type { FindingResponseData, ScanResponseData } from '@/types';
 import { ScanDetail } from '@/components/dashboard/ScanDetail';
 import { ScanPollingWrapper } from '@/components/dashboard/ScanPollingWrapper';
 import { FindingsExplorer } from '@/components/dashboard/FindingsExplorer';
-import { isTerminalStatus } from '@/lib/dashboard-utils';
+import { hasIncompleteScanCoverage, isTerminalStatus } from '@/lib/dashboard-utils';
 
 export default async function ScanDetailPage(props: {
   params: Promise<{ id: string }>;
@@ -104,14 +104,10 @@ export default async function ScanDetailPage(props: {
 
   // Initial findings query
   const perPage = 20;
-  const [dbFindings, totalFindings] = await Promise.all([
-    Finding.find({ scanId: dbScan._id })
-      .sort({ severity: 1, file: 1, line: 1 })
-      .skip(0)
-      .limit(perPage)
-      .lean(),
-    Finding.countDocuments({ scanId: dbScan._id }),
-  ]);
+  const { findings: dbFindings, total: totalFindings } = await readFindingsPage({
+    scanId: dbScan._id,
+    userId: dbScan.userId,
+  }, 1, perPage);
 
   const findings: FindingResponseData[] = dbFindings.map((f) => ({
     id: f._id.toString(),
@@ -176,7 +172,9 @@ export default async function ScanDetailPage(props: {
         {/* Findings Explorer (rendered for terminal scans, or if findings already exist) */}
         {(isTerminal || findings.length > 0) && (
           <FindingsExplorer
+            key={`${scan.id}:${scan.status}`}
             scanId={scan.id}
+            incompleteCoverage={hasIncompleteScanCoverage(scan)}
             initialFindings={findings}
             initialTotal={totalFindings}
             initialPage={1}

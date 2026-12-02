@@ -83,7 +83,7 @@ Stores authenticated users (via GitHub OAuth).
 | createdAt | Date | default: Date.now | |
 | updatedAt | Date | default: Date.now | |
 
-> TBD — Session/token storage strategy requires architectural decision (JWT vs session-based).
+GitHub OAuth uses revocable server-side sessions. See [the security recovery tracker](SECURITY_RECOVERY.md) for credential storage compatibility and validation.
 
 ### scans
 

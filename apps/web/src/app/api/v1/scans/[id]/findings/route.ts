@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth';
 import { connectDB } from '@/lib/db';
 import { Scan } from '@/models/scan';
-import { Finding } from '@/models/finding';
+import { readFindingsPage } from '@/lib/findings-query';
 import { scanIdParamSchema, findingsQuerySchema } from '@/lib/schemas';
 import { formatErrorResponse, ValidationError, NotFoundError } from '@/lib/errors';
 import { checkRateLimit, applyRateLimitHeaders } from '@/lib/rate-limit';
@@ -72,27 +72,13 @@ export async function GET(
     }
 
     // Build filter query
-    const filter: Record<string, unknown> = { scanId: id };
-    if (severity) {
-      filter.severity = severity;
-    }
-    if (category) {
-      filter.category = category;
-    }
-    if (scanner) {
-      filter.scanner = scanner;
-    }
-
-    const skip = (page - 1) * per_page;
-
-    const [findings, totalCount] = await Promise.all([
-      Finding.find(filter)
-        .sort({ severity: 1, file: 1, line: 1 })
-        .skip(skip)
-        .limit(per_page)
-        .lean(),
-      Finding.countDocuments(filter),
-    ]);
+    const { findings, total: totalCount } = await readFindingsPage({
+      scanId: scan._id,
+      userId: scan.userId,
+      ...(severity && { severity }),
+      ...(category && { category }),
+      ...(scanner && { scanner }),
+    }, page, per_page);
 
     const response = NextResponse.json({
       data: findings.map((f) => ({

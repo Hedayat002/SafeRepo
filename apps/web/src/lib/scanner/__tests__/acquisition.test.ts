@@ -72,6 +72,7 @@ function setupGitSpawnMock(options: MockSpawnOptions = {}) {
       if (argList.includes('clone')) {
         if (cloneError) {
           proc.emit('error', cloneError);
+          proc.emit('close', null);
         } else if (cloneExitCode !== 0) {
           stderr.emit('data', Buffer.from(cloneStderr));
           proc.emit('close', cloneExitCode);
@@ -190,6 +191,9 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
       const cleanupSpy = vi.spyOn(workspaceModule, 'cleanupWorkspace').mockResolvedValue();
 
       setupGitSpawnMock({ revParseSha: 'c0ffee1234567890abcdef' });
+      const onWorkspaceAllocated = vi.fn(async () => {
+        expect(mockSpawn).not.toHaveBeenCalled();
+      });
 
       const result = await acquireRepository({
         scanId: 'scan-123',
@@ -198,12 +202,30 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
         branch: 'main',
         accessToken: 'gho_token123',
         maxSizeMb: 50,
+        onWorkspaceAllocated,
       });
 
+      expect(onWorkspaceAllocated).toHaveBeenCalledWith(mockWorkspace);
       expect(result.workspacePath).toBe(mockWorkspace);
       expect(result.commitSha).toBe('c0ffee1234567890abcdef');
       expect(result.sizeBytes).toBeGreaterThan(0);
       expect(cleanupSpy).not.toHaveBeenCalled();
+
+      const [, cloneArgs, cloneOptions] = mockSpawn.mock.calls[0];
+      expect(cloneArgs).toContain('https://github.com/owner/repo.git');
+      expect(cloneArgs?.join(' ')).not.toContain('gho_token123');
+      expect(cloneOptions?.env).toMatchObject({
+        GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+        GIT_CONFIG_VALUE_1: 'true',
+        GIT_CONFIG_KEY_2: 'credential.helper',
+        GIT_CONFIG_VALUE_2: '!exec "$SAFEREPO_GIT_CREDENTIAL_HELPER"',
+        GIT_CONFIG_VALUE_0: 'false',
+        SAFEREPO_GIT_REPOSITORY_PATH: 'owner/repo.git',
+        SAFEREPO_GIT_ACCESS_TOKEN: 'gho_token123',
+      });
+      expect(cloneOptions?.env).not.toHaveProperty('MONGODB_URI');
+      expect(cloneOptions?.env).not.toHaveProperty('GITHUB_TOKEN_ENCRYPTION_KEYS');
+      expect(mockSpawn.mock.calls[1][2]?.env).not.toHaveProperty('SAFEREPO_GIT_ACCESS_TOKEN');
     });
 
     it('redacts access tokens from git error messages on failure', async () => {
@@ -225,7 +247,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
         accessToken: 'gho_SuperSecretToken123456',
       });
 
-      await expect(acquirePromise).rejects.toThrow(/\[REDACTED\]/);
+      await expect(acquirePromise).rejects.toThrow(/Git clone failed/);
       await expect(acquirePromise).rejects.not.toThrow(/gho_SuperSecretToken123456/);
       expect(cleanupSpy).toHaveBeenCalledWith(mockWorkspace);
     });
@@ -245,7 +267,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
         accessToken: 'gho_token',
       });
 
-      await expect(acquirePromise).rejects.toThrow('spawn git ENOENT');
+      await expect(acquirePromise).rejects.toThrow('Git process failed to start or was interrupted');
       expect(cleanupSpy).toHaveBeenCalledWith(mockWorkspace);
     });
 
@@ -642,7 +664,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
       expect(findings[0]?.title).toBe('RCE in Server');
     });
 
-    it('Scenario 5 & 6: Zero dependency coordinates -> OSV performs 0 HTTP queries and succeeds cleanly', async () => {
+    it('Scenario 5 & 6: OSV is not counted as a completed check when no manifests apply', async () => {
       const scan = await Scan.create({
         userId,
         repositoryOwner: 'safe-org',
@@ -667,7 +689,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
 
       const updated = await Scan.findById(scan._id);
       expect(updated?.status).toBe('completed');
-      expect(updated?.scanners).toContain('osv');
+      expect(updated?.scanners).not.toContain('osv');
       // Confirms ZERO HTTP requests were performed by OSV
       expect(osvSpy).not.toHaveBeenCalled();
     });
@@ -688,7 +710,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
 
       const updated = await Scan.findById(scan._id);
       expect(updated?.status).toBe('completed');
-      expect(updated?.scanners).toEqual(['semgrep', 'trivy', 'osv', 'gitleaks']);
+      expect(updated?.scanners).toEqual(['semgrep', 'trivy', 'gitleaks']);
       expect(updated?.summary.total).toBe(0);
       expect(updated?.error).toBeNull();
     });
@@ -860,6 +882,15 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
         branch: 'main',
         status: 'queued',
       });
+      await Finding.create({
+        scanId: scan._id,
+        userId,
+        category: 'sast',
+        scanner: 'semgrep',
+        title: 'Partial finding fixture',
+        severity: 'low',
+        fingerprint: 'partial-timeout-fixture',
+      });
 
       setupGitSpawnMock();
 
@@ -874,6 +905,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
       expect(updated?.error).toContain('timed out');
       expect(updated?.scanners).toEqual([]);
       expect(updated?.summary.total).toBe(0);
+      expect(await Finding.countDocuments({ scanId: scan._id, userId })).toBe(0);
     });
 
     it('Scenario 21: No false clean result when Trivy is unavailable and zero other findings exist', async () => {
@@ -900,7 +932,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
       expect(updated?.status).toBe('completed');
       // Crucial: Trivy MUST NOT be in scanners array
       expect(updated?.scanners).not.toContain('trivy');
-      expect(updated?.scanners).toEqual(['semgrep', 'osv', 'gitleaks']);
+      expect(updated?.scanners).toEqual(['semgrep', 'gitleaks']);
       // Crucial: Must have explicit warning
       expect(updated?.error).toContain('Warning: Trivy unavailable');
     });
@@ -994,7 +1026,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
 
       const updated = await Scan.findById(scan._id);
       expect(updated?.status).toBe('failed');
-      expect(updated?.error).toContain('Fatal normalization corruption');
+      expect(updated?.error).toBe('Finding normalization failed');
       expect(cleanupSpy).toHaveBeenCalled();
     });
 
@@ -1042,7 +1074,7 @@ describe('Repository Acquisition & Pipeline (Phase 04 — Gate 5 Integration)', 
 
       const updated = await Scan.findById(scan._id);
       expect(updated?.status).toBe('failed');
-      expect(updated?.error).toContain('Mongo connection error during insert');
+      expect(updated?.error).toBe('Finding persistence failed');
       expect(cleanupSpy).toHaveBeenCalled();
     });
 

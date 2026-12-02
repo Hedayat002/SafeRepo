@@ -1,5 +1,9 @@
 # Decisions
 
+### 2026-12-02 — Security recovery
+
+Recovery retains MongoDB and the scanner tiers. Tests use dedicated Docker MongoDB and application-scoped credentials. Repository-level npm audit and pip-audit remain deferred. The beta socket proxy remains defense in depth, and GA requires a separate worker host and Docker daemon.
+
 ---
 
 ### 2026-08-22 — Database: MongoDB + Mongoose (Finalized)

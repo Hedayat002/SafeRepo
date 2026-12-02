@@ -16,7 +16,7 @@ Deployment platform decisions are deferred to Phase 09.
 
 | Env | URL | Deploy |
 |-----|-----|--------|
-| local | http://localhost:3000 | `docker-compose up -d` + `npm run dev` |
+| local verification | Isolated Docker project | [Docker testing guide](TESTING.md) |
 | staging | TBD (determined in Phase 09) | TBD |
 | prod | TBD (determined in Phase 09) | TBD |
 
@@ -24,12 +24,7 @@ Deployment platform decisions are deferred to Phase 09.
 
 ## Local Dev (Primary Environment)
 
-```bash
-cp .env.example .env.local  # fill required variables
-docker-compose up -d         # mongodb 7
-npm install
-npm run dev                  # web http://localhost:3000
-```
+Use Linux Docker for SafeRepo execution. The [test guide](TESTING.md) describes the disposable validation stack. Production and beta setup are subject to the separate [deployment runbook](DEPLOYMENT_RUNBOOK.md) and approval gates.
 
 The local environment must support:
 
@@ -117,7 +112,7 @@ Do not choose infrastructure solely because it is popular. Choose based on:
 
 `.github/workflows/ci.yml`:
 - On push: lint, typecheck, test, build
-- Deployment triggers: TBD in Phase 09
+- Runs checks in Docker. Deployment is a separate, human-approved workflow.
 
 ---
 

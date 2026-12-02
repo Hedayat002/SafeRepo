@@ -27,20 +27,15 @@ export interface AcquireRepositoryOptions {
   repositoryName: string;
   branch: string;
   accessToken: string;
+  signal?: AbortSignal;
   maxSizeMb?: number;
+  onWorkspaceAllocated?: (workspacePath: string) => Promise<void>;
 }
 
 export interface AcquireRepositoryResult {
   workspacePath: string;
   commitSha: string;
   sizeBytes: number;
-}
-
-/**
- * Sanitize error messages to prevent credential leakage.
- */
-function sanitizeErrorMessage(msg: string): string {
-  return msg.replace(/gho_[a-zA-Z0-9_]+/g, '[REDACTED]');
 }
 
 /**
@@ -68,46 +63,70 @@ async function calculateDirectorySize(dirPath: string): Promise<number> {
  */
 function runGitCommand(
   args: string[],
-  cwd?: string,
-  timeoutMs = 120_000,
-  extraEnv: Record<string, string> = {}
-): Promise<{ stdout: string; stderr: string }> {
+  { cwd, timeoutMs, signal, repositoryPath, accessToken }: {
+    cwd?: string;
+    timeoutMs: number;
+    signal?: AbortSignal;
+    repositoryPath?: string;
+    accessToken?: string;
+  }
+): Promise<string> {
+  signal?.throwIfAborted();
+
+  const childEnv: NodeJS.ProcessEnv = {
+    NODE_ENV: 'production',
+    LANG: 'C',
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_ALLOW_PROTOCOL: 'https',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'http.followRedirects',
+    GIT_CONFIG_VALUE_0: 'false',
+  };
+  for (const key of ['PATH', 'HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy', 'SSL_CERT_DIR', 'SSL_CERT_FILE']) {
+    if (process.env[key]) childEnv[key] = process.env[key];
+  }
+  if (repositoryPath && accessToken) {
+    childEnv.GIT_CONFIG_COUNT = '3';
+    childEnv.GIT_CONFIG_KEY_1 = 'credential.useHttpPath';
+    childEnv.GIT_CONFIG_VALUE_1 = 'true';
+    childEnv.GIT_CONFIG_KEY_2 = 'credential.helper';
+    childEnv.GIT_CONFIG_VALUE_2 = '!exec "$SAFEREPO_GIT_CREDENTIAL_HELPER"';
+    childEnv.SAFEREPO_GIT_CREDENTIAL_HELPER = path.join(__dirname, 'git-credential-saferepo.sh');
+    childEnv.SAFEREPO_GIT_REPOSITORY_PATH = repositoryPath;
+    childEnv.SAFEREPO_GIT_ACCESS_TOKEN = accessToken;
+  }
+
   return new Promise((resolve, reject) => {
     const gitProcess = spawn('git', args, {
       cwd,
       timeout: timeoutMs,
-      env: {
-        ...process.env,
-        // Neutralize git hooks globally in child process
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_TERMINAL_PROMPT: '0',
-        ...extraEnv,
-      },
+      signal,
+      killSignal: 'SIGKILL',
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'ignore'],
     });
 
     let stdout = '';
-    let stderr = '';
 
     gitProcess.stdout.on('data', (data) => {
-      stdout += data.toString();
+      // The only command output used is the revision SHA.
+      if (!repositoryPath) stdout = (stdout + data.toString()).slice(0, 128);
     });
 
-    gitProcess.stderr.on('data', (data) => {
-      stderr += data.toString();
-    });
-
-    gitProcess.on('error', (err) => {
-      reject(err);
+    let processError: Error | undefined;
+    gitProcess.on('error', () => {
+      processError = new Error('Git process failed to start or was interrupted');
     });
 
     gitProcess.on('close', (code) => {
-      if (code === 0) {
-        resolve({ stdout, stderr });
-      } else {
-        // Redact any access token from error message if present
-        const sanitizedStderr = sanitizeErrorMessage(stderr);
-        reject(new Error(`Git command failed (code ${code}): ${sanitizedStderr}`));
-      }
+      if (processError) return reject(processError);
+      if (code === 0) return resolve(stdout);
+      // Git can echo sensitive data from a remote. Its diagnostics stay private.
+      const operation = repositoryPath ? 'clone' : 'revision lookup';
+      const authorization = repositoryPath && accessToken ? ' Verify access in GitHub and sign in again if needed.' : '';
+      reject(new Error(`Git ${operation} failed (code ${code}).${authorization}`));
     });
   });
 }
@@ -124,8 +143,17 @@ export async function acquireRepository(
     repositoryName,
     branch,
     accessToken,
+    signal,
     maxSizeMb = env.MAX_REPO_SIZE_MB,
   } = options;
+
+  if (![repositoryOwner, repositoryName].every((part) => /^[a-zA-Z0-9._-]+$/.test(part) && part !== '.' && part !== '..')) {
+    throw new Error('Invalid GitHub repository coordinates');
+  }
+  if (/[\r\n\u0000]/.test(accessToken)) {
+    throw new Error('Invalid GitHub credential format');
+  }
+  signal?.throwIfAborted();
 
   logger.info(
     { scanId, repository: `${repositoryOwner}/${repositoryName}`, branch },
@@ -136,8 +164,12 @@ export async function acquireRepository(
   const workspacePath = await createWorkspace(scanId);
 
   try {
-    // 2. Build authenticated clone URL (with in-memory token masking)
-    const cloneUrl = `https://x-access-token:${accessToken}@github.com/${repositoryOwner}/${repositoryName}.git`;
+    await options.onWorkspaceAllocated?.(workspacePath);
+    signal?.throwIfAborted();
+
+    // The remote persisted to .git/config is credential-free.
+    const repositoryPath = `${repositoryOwner}/${repositoryName}.git`;
+    const cloneUrl = `https://github.com/${repositoryPath}`;
 
     // 3. Safe git clone execution with strict security flags:
     //    - -c core.hooksPath=/dev/null: blocks arbitrary code execution from malicious git hooks
@@ -146,22 +178,27 @@ export async function acquireRepository(
     //    - --single-branch: only acquire target branch
     //    - --no-tags: avoid tag overhead
     const cloneArgs = [
+      '-c', 'core.hooksPath=/dev/null',
+      '-c', 'core.fsmonitor=false',
       'clone',
       '--depth', '1',
       '--single-branch',
       '--branch', branch,
       '--no-tags',
-      '-c', 'core.hooksPath=/dev/null',
-      '-c', 'core.fsmonitor=false',
+      '--no-recurse-submodules',
+      '--',
       cloneUrl,
       workspacePath,
     ];
 
-    await runGitCommand(cloneArgs, undefined, 120_000);
+    await runGitCommand(cloneArgs, { timeoutMs: 120_000, signal, repositoryPath, accessToken });
 
     // 4. Retrieve resolved HEAD commit SHA
-    const revParseResult = await runGitCommand(['rev-parse', 'HEAD'], workspacePath, 10_000);
-    const commitSha = revParseResult.stdout.trim();
+    const commitSha = (await runGitCommand(['rev-parse', 'HEAD'], {
+      cwd: workspacePath,
+      timeoutMs: 10_000,
+      signal,
+    })).trim();
 
     // 5. Inspect total cloned size
     const sizeBytes = await calculateDirectorySize(workspacePath);
@@ -175,6 +212,7 @@ export async function acquireRepository(
 
     // 6. Inspect symlinks for traversal escapes
     await validateWorkspaceSymlinks(workspacePath);
+    signal?.throwIfAborted();
 
     logger.info(
       { scanId, commitSha, sizeBytes },
@@ -189,8 +227,7 @@ export async function acquireRepository(
   } catch (err) {
     // Cleanup on failure
     await cleanupWorkspace(workspacePath);
-    const errorMsg = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
-    logger.error({ scanId, error: errorMsg }, 'Repository acquisition failed');
+    logger.error({ scanId }, 'Repository acquisition failed');
     throw err;
   }
 }

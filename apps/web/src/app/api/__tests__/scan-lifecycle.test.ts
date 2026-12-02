@@ -1,3 +1,4 @@
+import { createTestSession } from '@/test/session-fixture';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import mongoose from 'mongoose';
@@ -25,7 +26,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
     vi.restoreAllMocks();
 
     user1 = await User.create({ githubId: 'lifecycle-user-1', username: 'lifecycleuser1' });
-    session1 = await Session.create({
+    session1 = await createTestSession({
       sessionId: 'lifecycle-sess-1',
       userId: user1._id,
       githubAccessToken: 'token_user_1',
@@ -33,7 +34,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
     });
 
     user2 = await User.create({ githubId: 'lifecycle-user-2', username: 'lifecycleuser2' });
-    await Session.create({
+    await createTestSession({
       sessionId: 'lifecycle-sess-2',
       userId: user2._id,
       githubAccessToken: 'token_user_2',
@@ -53,6 +54,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans/507f1f77bcf86cd799439011', {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: '507f1f77bcf86cd799439011' }),
@@ -66,6 +68,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
     it('returns 400 when scan ID parameter format is invalid', async () => {
       const request = new NextRequest('http://localhost:3000/api/v1/scans/invalid-id', {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: 'invalid-id' }),
@@ -80,6 +83,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
       const fakeId = new mongoose.Types.ObjectId().toString();
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${fakeId}`, {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: fakeId }),
@@ -103,6 +107,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${otherScan._id}`, {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: otherScan._id.toString() }),
@@ -127,6 +132,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
         const request = new NextRequest(`http://localhost:3000/api/v1/scans/${scan._id}`, {
           method: 'DELETE',
+          headers: { origin: 'http://localhost:3000' },
         });
         const response = await deleteScanHandler(request, {
           params: Promise.resolve({ id: scan._id.toString() }),
@@ -153,6 +159,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${scan._id}`, {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: scan._id.toString() }),
@@ -182,12 +189,12 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
         completedAt: new Date(),
       });
 
-      const req1 = new NextRequest(`http://localhost:3000/api/v1/scans/${failedScan._id}`, { method: 'DELETE' });
+      const req1 = new NextRequest(`http://localhost:3000/api/v1/scans/${failedScan._id}`, { method: 'DELETE', headers: { origin: 'http://localhost:3000' } });
       const res1 = await deleteScanHandler(req1, { params: Promise.resolve({ id: failedScan._id.toString() }) });
       expect(res1.status).toBe(204);
       expect(await Scan.findById(failedScan._id)).toBeNull();
 
-      const req2 = new NextRequest(`http://localhost:3000/api/v1/scans/${timedOutScan._id}`, { method: 'DELETE' });
+      const req2 = new NextRequest(`http://localhost:3000/api/v1/scans/${timedOutScan._id}`, { method: 'DELETE', headers: { origin: 'http://localhost:3000' } });
       const res2 = await deleteScanHandler(req2, { params: Promise.resolve({ id: timedOutScan._id.toString() }) });
       expect(res2.status).toBe(204);
       expect(await Scan.findById(timedOutScan._id)).toBeNull();
@@ -235,6 +242,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${scan._id}`, {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: scan._id.toString() }),
@@ -263,13 +271,13 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       // First 10 deletions should succeed (204)
       for (let i = 0; i < 10; i++) {
-        const req = new NextRequest(`http://localhost:3000/api/v1/scans/${scans[i]._id}`, { method: 'DELETE' });
+        const req = new NextRequest(`http://localhost:3000/api/v1/scans/${scans[i]._id}`, { method: 'DELETE', headers: { origin: 'http://localhost:3000' } });
         const res = await deleteScanHandler(req, { params: Promise.resolve({ id: scans[i]._id.toString() }) });
         expect(res.status).toBe(204);
       }
 
       // 11th deletion should fail with 429 Too Many Requests
-      const req11 = new NextRequest(`http://localhost:3000/api/v1/scans/${scans[10]._id}`, { method: 'DELETE' });
+      const req11 = new NextRequest(`http://localhost:3000/api/v1/scans/${scans[10]._id}`, { method: 'DELETE', headers: { origin: 'http://localhost:3000' } });
       const res11 = await deleteScanHandler(req11, { params: Promise.resolve({ id: scans[10]._id.toString() }) });
 
       expect(res11.status).toBe(429);
@@ -288,6 +296,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans/507f1f77bcf86cd799439011/cancel', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await cancelScanHandler(request, {
         params: Promise.resolve({ id: '507f1f77bcf86cd799439011' }),
@@ -301,6 +310,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
     it('returns 400 when scan ID parameter is invalid format', async () => {
       const request = new NextRequest('http://localhost:3000/api/v1/scans/not-an-id/cancel', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await cancelScanHandler(request, {
         params: Promise.resolve({ id: 'not-an-id' }),
@@ -315,6 +325,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
       const fakeId = new mongoose.Types.ObjectId().toString();
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${fakeId}/cancel`, {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await cancelScanHandler(request, {
         params: Promise.resolve({ id: fakeId }),
@@ -337,6 +348,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${otherScan._id}/cancel`, {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await cancelScanHandler(request, {
         params: Promise.resolve({ id: otherScan._id.toString() }),
@@ -359,6 +371,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${scan._id}/cancel`, {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await cancelScanHandler(request, {
         params: Promise.resolve({ id: scan._id.toString() }),
@@ -391,6 +404,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
         const request = new NextRequest(`http://localhost:3000/api/v1/scans/${scan._id}/cancel`, {
           method: 'POST',
+          headers: { origin: 'http://localhost:3000' },
         });
         const response = await cancelScanHandler(request, {
           params: Promise.resolve({ id: scan._id.toString() }),
@@ -421,6 +435,7 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
 
         const request = new NextRequest(`http://localhost:3000/api/v1/scans/${scan._id}/cancel`, {
           method: 'POST',
+          headers: { origin: 'http://localhost:3000' },
         });
         const response = await cancelScanHandler(request, {
           params: Promise.resolve({ id: scan._id.toString() }),
@@ -430,6 +445,9 @@ describe('Phase 08 — Scan Lifecycle APIs & Health Endpoint', () => {
         const json = await response.json();
         expect(json.error.code).toBe('CONFLICT');
         expect(json.error.message).toContain('already reached a terminal state');
+        const unchangedScan = await Scan.findById(scan._id);
+        expect(unchangedScan?.status).toBe(terminalStatus);
+        expect(unchangedScan?.cancelRequested).toBe(false);
       }
     );
   });

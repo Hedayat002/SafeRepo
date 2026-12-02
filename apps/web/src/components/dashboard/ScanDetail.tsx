@@ -2,7 +2,7 @@ import React from 'react';
 import type { ScanResponseData } from '@/types';
 import { ScanStatusBadge } from './ScanStatusBadge';
 import { SeverityChart } from './SeverityChart';
-import { formatDuration, formatRelativeTime } from '@/lib/dashboard-utils';
+import { formatDuration, formatRelativeTime, hasIncompleteScanCoverage } from '@/lib/dashboard-utils';
 
 export interface ScanDetailProps {
   scan: ScanResponseData;
@@ -93,6 +93,15 @@ export function ScanDetail({ scan }: ScanDetailProps) {
         </div>
       </div>
 
+      {scan.status === 'completed' && hasIncompleteScanCoverage(scan) && (
+        <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+          <div className="font-semibold">Incomplete scan coverage</div>
+          <p className="mt-1">
+            One or more scanners could not finish analyzing the repository. The findings cover the checks that completed.
+          </p>
+        </div>
+      )}
+
       {/* Terminal Error Alerts if Failed or Timed Out */}
       {scan.status === 'failed' && (
         <div
@@ -116,7 +125,9 @@ export function ScanDetail({ scan }: ScanDetailProps) {
             Scan Execution Failed
           </div>
           <p className="mt-1 text-xs">
-            {scan.error || 'An unexpected failure occurred while analyzing the repository.'}
+            {scan.error === 'Scan cancelled by user'
+              ? 'Scan cancelled by user.'
+              : 'The scan could not finish analyzing the repository.'}
           </p>
         </div>
       )}
@@ -143,8 +154,7 @@ export function ScanDetail({ scan }: ScanDetailProps) {
             Scan Execution Timed Out
           </div>
           <p className="mt-1 text-xs">
-            The scan exceeded the maximum execution duration (10 minutes).
-            Partial findings captured before timeout are displayed below.
+            The scan exceeded its execution time limit before analysis finished.
           </p>
         </div>
       )}

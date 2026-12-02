@@ -1,3 +1,4 @@
+import { createTestSession } from '@/test/session-fixture';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { User } from '@/models/user';
@@ -28,7 +29,7 @@ describe('Repos API Routes', () => {
 
     it('should return 400 on invalid query params', async () => {
       const user = await User.create({ githubId: 'repo-user-1', username: 'repouser1' });
-      const session = await Session.create({
+      const session = await createTestSession({
         sessionId: 'repo-sess-1',
         userId: user._id,
         githubAccessToken: 'ghu_token',
@@ -47,7 +48,7 @@ describe('Repos API Routes', () => {
 
     it('should return repository list when authenticated and valid query', async () => {
       const user = await User.create({ githubId: 'repo-user-2', username: 'repouser2' });
-      const session = await Session.create({
+      const session = await createTestSession({
         sessionId: 'repo-sess-2',
         userId: user._id,
         githubAccessToken: 'ghu_token',
@@ -108,7 +109,7 @@ describe('Repos API Routes', () => {
 
     it('should return 404 when repository is not found', async () => {
       const user = await User.create({ githubId: 'repo-user-3', username: 'repouser3' });
-      const session = await Session.create({
+      const session = await createTestSession({
         sessionId: 'repo-sess-3',
         userId: user._id,
         githubAccessToken: 'ghu_token',
@@ -130,7 +131,7 @@ describe('Repos API Routes', () => {
 
     it('should return repository details when authenticated and found', async () => {
       const user = await User.create({ githubId: 'repo-user-4', username: 'repouser4' });
-      const session = await Session.create({
+      const session = await createTestSession({
         sessionId: 'repo-sess-4',
         userId: user._id,
         githubAccessToken: 'ghu_token',

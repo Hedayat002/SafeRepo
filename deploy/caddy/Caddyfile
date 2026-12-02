@@ -1,0 +1,11 @@
+{$CADDY_SITE_ADDRESS} {
+	reverse_proxy /api/v1/auth/github web:3000 {
+		header_up X-SafeRepo-Client-IP {http.request.remote.host}
+		header_up X-SafeRepo-Ingress-Token {env.SAFEREPO_INGRESS_TOKEN}
+	}
+
+	reverse_proxy web:3000 {
+		header_up -X-SafeRepo-Client-IP
+		header_up -X-SafeRepo-Ingress-Token
+	}
+}

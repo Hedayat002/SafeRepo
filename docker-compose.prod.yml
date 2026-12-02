@@ -45,11 +45,20 @@ networks:
   worker-proxy-net:
     driver: bridge
     internal: true
+  worker-egress-net:
+    driver: bridge
+    internal: true
+  worker-uplink-net:
+    driver: bridge
 
 volumes:
-  mongodata:
+  mongo_authenticated_data:
     driver: local
   saferepo_workspaces:
+    name: ${COMPOSE_PROJECT_NAME}_saferepo_workspaces
+    driver: local
+  saferepo_trivy_db:
+    name: ${COMPOSE_PROJECT_NAME}_saferepo_trivy_db
     driver: local
   caddy_data:
     driver: local
@@ -67,11 +76,15 @@ services:
     ports:
       - "80:80"
       - "443:443"
-    command: ["caddy", "reverse-proxy", "--from", ":80", "--to", "web:3000"]
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+    environment:
+      CADDY_SITE_ADDRESS: ${CADDY_SITE_ADDRESS:?Set the public HTTPS hostname for Caddy}
+      SAFEREPO_INGRESS_TOKEN: ${SAFEREPO_INGRESS_TOKEN:?Set a random 32-byte hex SAFEREPO_INGRESS_TOKEN}
     networks:
       - public-net
       - web-net
     volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
@@ -108,18 +121,22 @@ services:
       PORT: "3000"
       HOSTNAME: "0.0.0.0"
       NEXT_TELEMETRY_DISABLED: "1"
-      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017/saferepo}
+      MONGODB_URI: ${MONGODB_URI:?Set an authenticated MongoDB connection URI}
       GITHUB_APP_ID: ${GITHUB_APP_ID:-placeholder_app_id}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-placeholder_client_id}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-placeholder_client_secret}
+      GITHUB_TOKEN_ENCRYPTION_KEYS: ${GITHUB_TOKEN_ENCRYPTION_KEYS:?Set the GitHub token encryption keyring}
+      GITHUB_TOKEN_ACTIVE_KEY_ID: ${GITHUB_TOKEN_ACTIVE_KEY_ID:?Set the active GitHub token encryption key ID}
       SESSION_SECRET: ${SESSION_SECRET:-placeholder_session_secret_32_chars_minimum_len}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost}
+      SAFEREPO_INGRESS_TOKEN: ${SAFEREPO_INGRESS_TOKEN:?Set a random 32-byte hex SAFEREPO_INGRESS_TOKEN}
       SCAN_RETENTION_DAYS: ${SCAN_RETENTION_DAYS:-90}
       MAX_SCANS_PER_USER: ${MAX_SCANS_PER_USER:-500}
     depends_on:
       mongo:
         condition: service_healthy
+        required: false
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/health').then(r => r.ok ? process.exit(0) : process.exit(1)).catch(() => process.exit(1))"]
       interval: 15s
@@ -150,10 +167,14 @@ services:
     networks:
       - backend-net
       - worker-proxy-net
+      - worker-egress-net
     environment:
       NODE_ENV: production
-      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017/saferepo}
+      MONGODB_URI: ${MONGODB_URI:?Set MONGODB_URI to an authenticated MongoDB URI}
       DOCKER_HOST: tcp://docker-proxy:2375
+      HTTPS_PROXY: http://worker-egress:3128
+      NO_PROXY: docker-proxy,mongo,localhost,127.0.0.1
+      NODE_USE_ENV_PROXY: "1"
       MAX_CONCURRENT_SCANS: ${MAX_CONCURRENT_SCANS:-1}
       SCAN_QUEUE_POLL_INTERVAL_MS: ${SCAN_QUEUE_POLL_INTERVAL_MS:-5000}
       SCAN_STALE_TIMEOUT_MS: ${SCAN_STALE_TIMEOUT_MS:-360000}
@@ -161,21 +182,31 @@ services:
       SCAN_RETENTION_DAYS: ${SCAN_RETENTION_DAYS:-90}
       MAX_SCANS_PER_USER: ${MAX_SCANS_PER_USER:-500}
       SCAN_WORKSPACE_DIR: /tmp/saferepo-workspaces
-      SEMGREP_IMAGE: semgrep/semgrep:1.100.0
+      SCAN_WORKSPACE_VOLUME: ${COMPOSE_PROJECT_NAME}_saferepo_workspaces
+      SEMGREP_IMAGE: saferepo-semgrep:1.100.0-rules1
       TRIVY_IMAGE: aquasec/trivy:0.59.1
+      TRIVY_DB_PATH: /opt/trivy-db
+      TRIVY_DB_VOLUME: ${COMPOSE_PROJECT_NAME}_saferepo_trivy_db
+      TRIVY_MEMORY_LIMIT: ${TRIVY_MEMORY_LIMIT:-1024m}
       GITLEAKS_IMAGE: zricethezav/gitleaks:v8.24.0
       OSV_API_URL: https://api.osv.dev/v1/querybatch
       GITHUB_APP_ID: ${GITHUB_APP_ID:-placeholder_app_id}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-placeholder_client_id}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-placeholder_client_secret}
+      GITHUB_TOKEN_ENCRYPTION_KEYS: ${GITHUB_TOKEN_ENCRYPTION_KEYS:?Set the GitHub token encryption keyring}
+      GITHUB_TOKEN_ACTIVE_KEY_ID: ${GITHUB_TOKEN_ACTIVE_KEY_ID:?Set the active GitHub token encryption key ID}
       SESSION_SECRET: ${SESSION_SECRET:-placeholder_session_secret_32_chars_minimum_len}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost}
     volumes:
       - saferepo_workspaces:/tmp/saferepo-workspaces
+      - saferepo_trivy_db:/opt/trivy-db:ro
     depends_on:
       mongo:
         condition: service_healthy
+        required: false
+      worker-egress:
+        condition: service_started
       docker-proxy:
         condition: service_healthy
     deploy:
@@ -188,6 +219,28 @@ services:
           memory: 512M
     security_opt:
       - no-new-privileges:true
+
+  # Only the proxy is connected to an outbound bridge. The worker retains
+  # private links to MongoDB and the separate Docker API proxy.
+  worker-egress:
+    build:
+      context: .
+      dockerfile: ops/Dockerfile.egress
+    image: saferepo-worker-egress:1
+    restart: unless-stopped
+    networks:
+      worker-egress-net: {}
+      worker-uplink-net:
+        gw_priority: 1
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
 
   # ──────────────────────────────────────────────────────────
   # 4. Restricted Docker Socket Proxy (Security Boundary Firewall)
@@ -260,19 +313,26 @@ services:
   # 5. MongoDB Database Instance (Internal-Only / No Public Port)
   # ──────────────────────────────────────────────────────────
   mongo:
-    image: mongo:7.0.18-jammy
-    container_name: saferepo-mongo
+    build:
+      context: ./deploy/mongo
+    image: saferepo-mongo:7.0.18
+    profiles: [embedded-mongo]
     restart: unless-stopped
+    command: ["mongod", "--auth"]
     expose:
       - "27017"
     networks:
       - backend-net
     environment:
       MONGO_INITDB_DATABASE: saferepo
+      MONGO_INITDB_ROOT_USERNAME: ${SAFEREPO_MONGO_ROOT_USER:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${SAFEREPO_MONGO_ROOT_PASSWORD:-}
+      SAFEREPO_MONGO_APP_USER: ${SAFEREPO_MONGO_APP_USER:-}
+      SAFEREPO_MONGO_APP_PASSWORD: ${SAFEREPO_MONGO_APP_PASSWORD:-}
     volumes:
-      - mongodata:/data/db
+      - mongo_authenticated_data:/data/db
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD", "mongosh", "--nodb", "--quiet", "--eval", "const conn = new Mongo('mongodb://' + encodeURIComponent(process.env.SAFEREPO_MONGO_APP_USER) + ':' + encodeURIComponent(process.env.SAFEREPO_MONGO_APP_PASSWORD) + '@mongo:27017/saferepo?authSource=saferepo'); quit(conn.getDB('saferepo').runCommand({ connectionStatus: 1 }).authInfo.authenticatedUsers.length === 1 ? 0 : 1)"]
       interval: 10s
       timeout: 5s
       retries: 5

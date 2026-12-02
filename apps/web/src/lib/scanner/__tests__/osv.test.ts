@@ -179,7 +179,7 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
   });
 
   describe('executeOsvScan Execution Flow & Security Controls', () => {
-    it('performs zero HTTP requests and returns success when coordinates list is empty', async () => {
+    it('performs zero HTTP requests when coordinates are unavailable', async () => {
       const fetchSpy = vi.fn();
       vi.stubGlobal('fetch', fetchSpy);
 
@@ -189,11 +189,7 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
         coordinates: [],
       });
 
-      expect(result.status).toBe('success');
-      if (result.status === 'success') {
-        expect(result.findings).toEqual([]);
-        expect(result.rawMatchesCount).toBe(0);
-      }
+      expect(result.status).toBe('unavailable');
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
@@ -210,10 +206,7 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
         ],
       });
 
-      expect(result.status).toBe('success');
-      if (result.status === 'success') {
-        expect(result.findings).toEqual([]);
-      }
+      expect(result.status).toBe('unavailable');
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
@@ -372,10 +365,13 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
     });
 
     it('handles multiple batches (> 100 coordinates) sequentially', async () => {
-      const fetchSpy = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        json: async () => ({ results: Array.from({ length: 100 }, () => ({ vulns: [] })) }),
+      const fetchSpy = vi.fn((_url: string, options: RequestInit) => {
+        const count = JSON.parse(options.body as string).queries.length;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ results: Array.from({ length: count }, () => ({})) }),
+        });
       });
       vi.stubGlobal('fetch', fetchSpy);
 
@@ -588,6 +584,29 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
       }
     });
 
+    it('reports incomplete query results as failed coverage', async () => {
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ results: [] }),
+      });
+      vi.stubGlobal('fetch', fetchSpy);
+
+      const result = await executeOsvScan({
+        scanId: 'scan-incomplete-response',
+        userId: 'user-1',
+        coordinates: [
+          { name: 'fixture-package', version: '1.0.0', ecosystem: 'npm', manifestPath: 'package-lock.json' },
+        ],
+      });
+
+      expect(result).toMatchObject({
+        status: 'failed',
+        error: 'Malformed OSV API response: query and result counts differ',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('handles malformed OSV response structure (missing results array)', async () => {
       vi.stubGlobal(
         'fetch',
@@ -642,11 +661,19 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
     });
 
     it('enforces ScannerResult discriminated union contract on both success and failure', async () => {
+      const coordinates: DependencyCoordinate[] = [
+        { name: 'fixture-package', version: '1.0.0', ecosystem: 'npm', manifestPath: 'package-lock.json' },
+      ];
       // Success contract
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ results: [{}] }),
+      }));
       const successResult = await executeOsvScan({
         scanId: 'scan-contract-success',
         userId: 'user-1',
-        coordinates: [],
+        coordinates,
       });
       expect(successResult.status).toBe('success');
       expect(successResult.scanner).toBe('osv');
@@ -661,7 +688,7 @@ describe('OSV Host-Side Static Coordinate Scanner', () => {
       const failResult = await executeOsvScan({
         scanId: 'scan-contract-fail',
         userId: 'user-1',
-        coordinates: [{ name: 'lodash', version: '4.17.20', ecosystem: 'npm', manifestPath: 'package-lock.json' }],
+        coordinates,
         maxRetries: 0,
       });
       expect(failResult.status).toBe('failed');

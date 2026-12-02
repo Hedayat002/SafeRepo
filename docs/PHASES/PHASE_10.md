@@ -21,7 +21,7 @@ Phase 10 evaluates operational reliability, scanner pipeline stability, queue in
 The complete operational and test specification for Phase 10 is maintained across the following dedicated documents:
 
 1. **[BETA_TEST_PLAN.md](file:///c:/Users/HP/Downloads/safe/Workspace/Projects/SafeRepo/docs/BETA/BETA_TEST_PLAN.md):**
-   Master operational specification defining evaluation objectives, 4-cohort rollout, user journey matrix, complete scanner coverage (Semgrep, Trivy, Gitleaks, OSV, npm audit, pip-audit), concurrency models, security stop conditions, failure/recovery testing, and exit criteria.
+   Master operational specification defining evaluation objectives, 4-cohort rollout, user journey matrix, coverage for Semgrep, Trivy, Gitleaks, and OSV. Repository-level npm audit and pip-audit remain deferred, concurrency models, security stop conditions, failure/recovery testing, and exit criteria.
 2. **[COHORT_ROLLOUT_LOG.md](file:///c:/Users/HP/Downloads/safe/Workspace/Projects/SafeRepo/docs/BETA/COHORT_ROLLOUT_LOG.md):**
    Tracking log for progressive execution across Cohorts 1 through 4 with entry/exit gating sign-offs.
 3. **[SECURITY_AUDIT_LOG.md](file:///c:/Users/HP/Downloads/safe/Workspace/Projects/SafeRepo/docs/BETA/SECURITY_AUDIT_LOG.md):**

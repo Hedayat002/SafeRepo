@@ -52,9 +52,9 @@ describe('Semgrep Scanner Wrapper', () => {
     );
   });
 
-  it('throws when runner exits with fatal error code >= 2 without valid JSON', async () => {
+  it('throws when runner exits with fatal error code with a JSON report', async () => {
     vi.spyOn(runnerModule, 'runDockerScanner').mockResolvedValueOnce({
-      stdout: '',
+      stdout: '{"results":[]}',
       stderr: 'Fatal: invalid configuration in /rules',
       exitCode: 2,
       durationMs: 500,
@@ -67,5 +67,19 @@ describe('Semgrep Scanner Wrapper', () => {
         workspacePath: '/tmp/workspace',
       })
     ).rejects.toThrow('Semgrep execution failed (exit code 2)');
+  });
+
+  it('rejects an incomplete report even with a zero exit status', async () => {
+    vi.spyOn(runnerModule, 'runDockerScanner').mockResolvedValueOnce({
+      stdout: '{"results":[],"errors":[{"type":"parse"}]}',
+      stderr: '',
+      exitCode: 0,
+      durationMs: 1,
+    });
+    await expect(executeSemgrepScan({
+      scanId: 'scan-test-incomplete',
+      userId: 'user-test-1',
+      workspacePath: '/tmp/workspace',
+    })).rejects.toThrow('incomplete or invalid report');
   });
 });

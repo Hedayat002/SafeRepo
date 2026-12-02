@@ -6,6 +6,7 @@ import { createSession, setSessionCookie } from '@/lib/session';
 import { User } from '@/models/user';
 import { connectDB } from '@/lib/db';
 import { logger } from '@/lib/logger';
+import { assertGitHubTokenEncryptionConfigured } from '@/lib/github-token-encryption';
 
 /**
  * GET /api/v1/auth/github/callback
@@ -46,8 +47,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     // Clear the state cookie
     cookieStore.set('oauth_state', '', { maxAge: 0, path: '/' });
 
+    // Validate credential storage before obtaining a GitHub token.
+    assertGitHubTokenEncryptionConfigured();
+
     // Exchange code for access token (server-side)
-    const accessToken = await exchangeCodeForToken(code);
+    const { accessToken, expiresAt } = await exchangeCodeForToken(code);
 
     // Fetch GitHub user profile (server-side)
     const githubUser = await getGitHubUser(accessToken);
@@ -69,7 +73,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     // Create server-side session
     const sessionId = await createSession(
       user._id.toString(),
-      accessToken
+      accessToken,
+      expiresAt
     );
 
     // Set HttpOnly session cookie
@@ -78,8 +83,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     logger.info({ userId: user._id, username: user.username }, 'User authenticated via GitHub');
 
     return NextResponse.redirect(`${appUrl}/dashboard`);
-  } catch (err) {
-    logger.error({ err }, 'OAuth callback failed');
+  } catch {
+    logger.error('OAuth callback failed');
     return NextResponse.redirect(`${appUrl}/login?error=auth_failed`);
   }
 }

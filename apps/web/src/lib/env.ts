@@ -40,6 +40,7 @@ const envSchema = z.object({
     .positive()
     .default(100),
   SCAN_WORKSPACE_DIR: z.string().optional(),
+  SCAN_WORKSPACE_VOLUME: z.string().optional(),
   SEMGREP_IMAGE: z.string().default('semgrep/semgrep:1.100.0'),
   SEMGREP_TIMEOUT_MS: z.coerce
     .number()
@@ -56,8 +57,9 @@ const envSchema = z.object({
     .number()
     .positive()
     .default(180_000), // 180 seconds
-  TRIVY_MEMORY_LIMIT: z.string().default('512m'),
+  TRIVY_MEMORY_LIMIT: z.string().default('1024m'),
   TRIVY_DB_PATH: z.string().optional(),
+  TRIVY_DB_VOLUME: z.string().optional(),
   OSV_API_URL: z.string().url().default('https://api.osv.dev/v1/querybatch'),
   OSV_TIMEOUT_MS: z.coerce
     .number()
@@ -126,14 +128,16 @@ function loadEnv(): Env {
       SESSION_MAX_AGE_MS: Number(process.env.SESSION_MAX_AGE_MS) || 86_400_000,
       MAX_REPO_SIZE_MB: Number(process.env.MAX_REPO_SIZE_MB) || 100,
       SCAN_WORKSPACE_DIR: process.env.SCAN_WORKSPACE_DIR,
+      SCAN_WORKSPACE_VOLUME: process.env.SCAN_WORKSPACE_VOLUME,
       SEMGREP_IMAGE: process.env.SEMGREP_IMAGE ?? 'semgrep/semgrep:1.100.0',
       SEMGREP_TIMEOUT_MS: Number(process.env.SEMGREP_TIMEOUT_MS) || 180_000,
       SEMGREP_MEMORY_LIMIT: process.env.SEMGREP_MEMORY_LIMIT ?? '512m',
       MAX_SCANNER_STDOUT_BYTES: Number(process.env.MAX_SCANNER_STDOUT_BYTES) || 10 * 1024 * 1024,
       TRIVY_IMAGE: process.env.TRIVY_IMAGE ?? 'aquasec/trivy:0.59.1',
       TRIVY_TIMEOUT_MS: Number(process.env.TRIVY_TIMEOUT_MS) || 180_000,
-      TRIVY_MEMORY_LIMIT: process.env.TRIVY_MEMORY_LIMIT ?? '512m',
+      TRIVY_MEMORY_LIMIT: process.env.TRIVY_MEMORY_LIMIT ?? '1024m',
       TRIVY_DB_PATH: process.env.TRIVY_DB_PATH,
+      TRIVY_DB_VOLUME: process.env.TRIVY_DB_VOLUME,
       OSV_API_URL: process.env.OSV_API_URL ?? 'https://api.osv.dev/v1/querybatch',
       OSV_TIMEOUT_MS: Number(process.env.OSV_TIMEOUT_MS) || 30_000,
       GITLEAKS_IMAGE: process.env.GITLEAKS_IMAGE ?? 'zricethezav/gitleaks:v8.24.0',

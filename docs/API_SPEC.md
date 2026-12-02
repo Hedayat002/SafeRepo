@@ -18,6 +18,10 @@ The SafeRepo API handles:
 4. **Findings** — Query normalized security findings
 5. **Health** — Application and database health checks
 
+Cookie-authenticated changes to scans and logout require an `Origin` matching
+an entry in `ALLOWED_ORIGINS`. API clients using session cookies must supply that
+header. Missing or disallowed origins receive HTTP 403.
+
 ---
 
 ## Proposed API Areas
@@ -31,7 +35,7 @@ The SafeRepo API handles:
 | GET | /api/v1/auth/me | Get current authenticated user | 01 |
 | POST | /api/v1/auth/logout | End session | 01 |
 
-> TBD — Session/token management strategy requires architectural decision.
+Sessions are opaque, server-side records bound to the authenticated user. GitHub credentials are kept server-side.
 
 ### GitHub Repositories
 
@@ -48,10 +52,12 @@ The SafeRepo API handles:
 |--------|------|---------|-------|
 | POST | /api/v1/scans | Request a new scan | 02 |
 | GET | /api/v1/scans | List user's scan history (paginated) | 02 |
-| GET | /api/v1/scans/:id | Get scan details and status | 02 |
+| GET | /api/v1/scans/:id | Get scan details, status, and scanner coverage warnings | 02 |
+| DELETE | /api/v1/scans/:id | Delete a terminal scan and its findings | 08 |
+| POST | /api/v1/scans/:id/cancel | Cancel a queued or active scan | 08 |
 | GET | /api/v1/scans/:id/findings | Get findings for a scan (paginated, filterable) | 03+ |
 
-> TBD — Scan queue behavior (immediate vs queued), concurrent scan limits, scan cancellation.
+Scan jobs are queued. Requests act on scans owned by the authenticated user.
 
 ### Findings
 
@@ -62,7 +68,7 @@ The SafeRepo API handles:
 Expected query parameters (proposed):
 - `severity` — Filter by severity (critical, high, medium, low, info)
 - `category` — Filter by category (sast, dependency, secret, configuration)
-- `scanner` — Filter by scanner (semgrep, trivy, gitleaks, osv, npm-audit, pip-audit)
+- `scanner` — Filter by scanner (semgrep, trivy, gitleaks, osv)
 - `page`, `limit` — Pagination
 
 > TBD — Findings export format, finding detail endpoint, finding suppression/dismissal.
@@ -104,7 +110,7 @@ Proposed error codes: `VALIDATION_ERROR`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUN
 
 Authentication is via GitHub App (OAuth).
 
-> TBD — Whether to use JWT tokens or server-side sessions. This is an architectural decision for Phase 01.
+The application uses server-side sessions and HttpOnly cookies. OAuth callbacks validate the OAuth state. Cookie-authenticated scan mutations and logout require a permitted `Origin`.
 
 ---
 
@@ -144,11 +150,11 @@ Response format:
 
 ## Security
 
-- All endpoints except health and OAuth callback require authentication
+- Health and the OAuth initiation and callback routes are public
 - Input validation with Zod on every handler
 - Rate limiting on scan creation
-- CORS whitelist (configurable via `ALLOWED_ORIGINS`)
-- Helmet security headers
+- Exact origin allowlist for cookie-authenticated mutations (`ALLOWED_ORIGINS`)
+- Security headers configured in Next.js and at ingress
 - No secrets in response bodies
 - No discovered secrets exposed via findings API (redacted at storage time)
 
@@ -158,10 +164,6 @@ Response format:
 
 > TBD — The following require architectural decisions:
 
-- Authentication mechanism (JWT vs server-side sessions)
-- Scan queue vs immediate execution
-- Concurrent scan limits per user
-- Scan cancellation endpoint
 - Findings export/download
 - Webhook notifications for scan completion
 - WebSocket for real-time scan status updates

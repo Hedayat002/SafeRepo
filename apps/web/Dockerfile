@@ -20,8 +20,7 @@ RUN npm ci
 # Stage 3: Build Next.js application in standalone mode
 FROM base AS builder
 WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY package.json package-lock.json ./
+COPY --from=deps /app/ ./
 COPY apps/web ./apps/web
 
 # Ensure public directory exists for static copy in runner

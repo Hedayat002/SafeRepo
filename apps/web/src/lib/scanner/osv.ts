@@ -3,9 +3,11 @@ import type {
   FindingSeverity,
   ScannerSuccessResult,
   ScannerFailedResult,
+  ScannerUnavailableResult,
 } from '@/types';
 import { logger } from '@/lib/logger';
 import { env } from '@/lib/env';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export interface OsvVulnerabilityFinding {
   vulnerabilityId: string;
@@ -25,7 +27,8 @@ export interface OsvVulnerabilityFinding {
 
 export type OsvScannerResult =
   | ScannerSuccessResult<OsvVulnerabilityFinding>
-  | ScannerFailedResult;
+  | ScannerFailedResult
+  | ScannerUnavailableResult;
 
 export interface ExecuteOsvScanOptions {
   scanId: string;
@@ -33,6 +36,7 @@ export interface ExecuteOsvScanOptions {
   coordinates: DependencyCoordinate[];
   apiUrl?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   maxRetries?: number;
   initialBackoffMs?: number;
 }
@@ -274,13 +278,16 @@ async function postOsvBatchWithRetry(
   body: OsvBatchRequestBody,
   timeoutMs: number,
   maxRetries = 3,
-  initialBackoffMs = 200
+  initialBackoffMs = 200,
+  signal?: AbortSignal
 ): Promise<RawOsvBatchResponse> {
   const jsonPayload = JSON.stringify(body);
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    signal?.throwIfAborted();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const requestSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
 
     try {
       const response = await fetch(apiUrl, {
@@ -290,11 +297,9 @@ async function postOsvBatchWithRetry(
           Accept: 'application/json',
         },
         body: jsonPayload,
-        signal: controller.signal,
+        signal: requestSignal,
         redirect: 'error',
       });
-
-      clearTimeout(timer);
 
       // Transient rate-limiting or server errors: retry with backoff
       if (response.status === 429 || response.status === 503) {
@@ -304,7 +309,7 @@ async function postOsvBatchWithRetry(
             { status: response.status, attempt, backoff },
             'OSV API returned transient error; retrying after backoff'
           );
-          await new Promise((resolve) => setTimeout(resolve, backoff));
+          await delay(backoff, undefined, { signal });
           continue;
         }
 
@@ -320,18 +325,21 @@ async function postOsvBatchWithRetry(
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.results)) {
         throw new Error('Malformed OSV API response: missing results array');
       }
+      if (parsed.results.length !== body.queries.length) {
+        throw new Error('Malformed OSV API response: query and result counts differ');
+      }
 
       return parsed;
     } catch (err: unknown) {
-      clearTimeout(timer);
-
-      if (err instanceof Error && err.name === 'AbortError') {
+      signal?.throwIfAborted();
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
         throw new Error(`OSV API request timed out after ${timeoutMs}ms`);
       }
 
       // If it's already an OSV API HTTP error or malformed response error, do not retry
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg.includes('OSV API request failed with HTTP') || errMsg.includes('Malformed OSV API response')) {
+      if (errMsg.includes('OSV API request failed with HTTP') || errMsg.includes('Malformed OSV API response')
+        || errMsg.includes('exceeded retry limit')) {
         throw err;
       }
 
@@ -339,14 +347,16 @@ async function postOsvBatchWithRetry(
       if (attempt < maxRetries) {
         const backoff = initialBackoffMs * Math.pow(2, attempt);
         logger.warn(
-          { err: errMsg, attempt, backoff },
+          { attempt, backoff },
           'OSV API network error encountered; retrying after backoff'
         );
-        await new Promise((resolve) => setTimeout(resolve, backoff));
+        await delay(backoff, undefined, { signal });
         continue;
       }
 
       throw err;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -372,6 +382,7 @@ export async function executeOsvScan(
     coordinates,
     apiUrl = env.OSV_API_URL,
     timeoutMs = env.OSV_TIMEOUT_MS,
+    signal,
     maxRetries = 3,
     initialBackoffMs = 200,
   } = options;
@@ -387,11 +398,9 @@ export async function executeOsvScan(
   if (coordinates.length === 0) {
     logger.info({ scanId }, 'No dependency coordinates provided; skipping OSV queries');
     return {
-      status: 'success',
+      status: 'unavailable',
       scanner: 'osv',
-      findings: [],
-      durationMs: 0,
-      rawMatchesCount: 0,
+      reason: 'No dependency coordinates were available',
     };
   }
 
@@ -399,11 +408,9 @@ export async function executeOsvScan(
   if (batches.length === 0) {
     logger.info({ scanId }, 'Zero valid exact dependency coordinates found; skipping OSV queries');
     return {
-      status: 'success',
+      status: 'unavailable',
       scanner: 'osv',
-      findings: [],
-      durationMs: 0,
-      rawMatchesCount: 0,
+      reason: 'No supported exact dependency versions were available',
     };
   }
 
@@ -429,7 +436,8 @@ export async function executeOsvScan(
         requestBody,
         timeoutMs,
         maxRetries,
-        initialBackoffMs
+        initialBackoffMs,
+        signal
       );
 
       const results = response.results!;
@@ -439,12 +447,15 @@ export async function executeOsvScan(
         const coord = batch[i]!;
         const resultItem = results[i];
 
-        if (!resultItem || !Array.isArray(resultItem.vulns)) {
-          continue;
+        if (!resultItem || typeof resultItem !== 'object' || Array.isArray(resultItem)
+          || ('vulns' in resultItem && !Array.isArray(resultItem.vulns))) {
+          throw new Error('Malformed OSV API response: invalid result item');
         }
 
-        for (const vuln of resultItem.vulns) {
-          if (!vuln || !vuln.id) continue;
+        for (const vuln of resultItem.vulns ?? []) {
+          if (!vuln || typeof vuln.id !== 'string' || !vuln.id.trim()) {
+            throw new Error('Malformed OSV API response: vulnerability is missing its identifier');
+          }
 
           const vulnerabilityId = vuln.id.trim();
           const rawAliases = Array.isArray(vuln.aliases)
@@ -505,7 +516,7 @@ export async function executeOsvScan(
     const durationMs = Date.now() - startTime;
     const errorMessage = err instanceof Error ? err.message : String(err);
 
-    logger.error({ scanId, err: errorMessage }, 'OSV static coordinate scan failed');
+    logger.error({ scanId }, 'OSV static coordinate scan failed');
 
     return {
       status: 'failed',

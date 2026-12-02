@@ -41,8 +41,7 @@ RUN addgroup --system --gid 1001 workergroup && \
     adduser --system --uid 1001 -G workergroup workeruser
 
 # Copy installed dependencies and application source from monorepo context
-COPY --from=deps --chown=workeruser:workergroup /app/node_modules ./node_modules
-COPY --chown=workeruser:workergroup package.json package-lock.json ./
+COPY --from=deps --chown=workeruser:workergroup /app/ ./
 COPY --chown=workeruser:workergroup apps/web ./apps/web
 
 # Allocate isolated ephemeral workspace directory for untrusted repo clones

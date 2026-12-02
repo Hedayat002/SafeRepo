@@ -1,5 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import mongoose from 'mongoose';
 import { Finding } from '../finding';
 import { Scan } from '../scan';
 import { User } from '../user';

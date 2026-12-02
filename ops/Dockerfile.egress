@@ -1,0 +1,5 @@
+FROM alpine:3.23
+RUN apk add --no-cache squid
+COPY --chmod=0444 ops/squid-worker.conf /etc/squid/squid.conf
+USER squid
+ENTRYPOINT ["/usr/sbin/squid", "-N", "-f", "/etc/squid/squid.conf"]

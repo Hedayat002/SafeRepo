@@ -1,5 +1,11 @@
 # Authoritative Phase Status
 
+## Security recovery checkpoint, 2026-12-02
+
+The recovery branch starts at `435528a` and retains the Phase 09 implementation and the Phase 10 planning commits. The Phase 09 WIP and HEAD values below are historical. The [security recovery tracker](../docs/SECURITY_RECOVERY.md) is the current record of implementation and verification. Phase 10 host provisioning and cohort execution remain behind their approval gate.
+
+## Historical Phase 09 snapshot
+
 **Last Synchronized:** 2026-09-17<br>
 **Current Phase:** Phase 09 — Production Deployment & Beta Infrastructure<br>
 **Current Phase Status:** COMPLETE — PENDING FINAL HUMAN REVIEW (Uncommitted Work-In-Progress)<br>

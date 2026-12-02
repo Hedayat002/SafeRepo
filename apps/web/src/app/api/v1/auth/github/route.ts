@@ -6,6 +6,7 @@ import { checkRateLimit, RATE_LIMITS, applyRateLimitHeaders } from '@/lib/rate-l
 import { formatErrorResponse, RateLimitError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import { headers } from 'next/headers';
+import { getOAuthClientKey } from '@/lib/request-security';
 
 /**
  * GET /api/v1/auth/github
@@ -17,9 +18,8 @@ import { headers } from 'next/headers';
 export async function GET(): Promise<NextResponse> {
   try {
     // Rate limiting
-    const headersList = await headers();
-    const ip = headersList.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-    const rateLimitResult = checkRateLimit(`auth:${ip}`, RATE_LIMITS.auth);
+    const clientKey = getOAuthClientKey(await headers());
+    const rateLimitResult = checkRateLimit(`auth:${clientKey}`, RATE_LIMITS.auth);
 
     if (!rateLimitResult.allowed) {
       const error = new RateLimitError(rateLimitResult.retryAfterSeconds ?? 60);

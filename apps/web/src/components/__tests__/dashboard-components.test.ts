@@ -19,6 +19,8 @@ import { RemediationPanel } from '@/components/dashboard/RemediationPanel';
 import { FindingRow } from '@/components/dashboard/FindingRow';
 import { FindingsFilter } from '@/components/dashboard/FindingsFilter';
 import { ScanCard } from '@/components/dashboard/ScanCard';
+import { ScanDetail } from '@/components/dashboard/ScanDetail';
+import { FindingsExplorer } from '@/components/dashboard/FindingsExplorer';
 import type { FindingResponseData, ScanResponseData } from '@/types';
 
 describe('dashboard-components rendering tests (react-dom/server)', () => {
@@ -430,6 +432,17 @@ describe('dashboard-components rendering tests (react-dom/server)', () => {
       expect(html).toContain('Completed');
       expect(html).toContain('Duration: 2m 15s');
       expect(html).toContain('/dashboard/scans/scan-123');
+      expect(html).toContain('Incomplete coverage');
+      expect(renderToStaticMarkup(React.createElement(ScanDetail, { scan })))
+        .toContain('Incomplete scan coverage');
+      expect(renderToStaticMarkup(React.createElement(FindingsExplorer, {
+        scanId: scan.id,
+        initialFindings: [],
+        initialTotal: 0,
+        initialPage: 1,
+        initialPerPage: 20,
+        incompleteCoverage: true,
+      }))).toContain('No findings are available for the checks that finished.');
     });
   });
 });

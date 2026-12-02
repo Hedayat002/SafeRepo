@@ -6,59 +6,177 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
-    name: Lint, Typecheck, Test, Build
+    name: Lint, Typecheck, Test, Audit, Build
     runs-on: ubuntu-latest
-
-    services:
-      mongodb:
-        image: mongo:7
-        env:
-          MONGO_INITDB_ROOT_USERNAME: admin
-          MONGO_INITDB_ROOT_PASSWORD: password
-        ports:
-          - 27017:27017
-
-    defaults:
-      run:
-        working-directory: apps/web
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: 24.19.0
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm ci
-        working-directory: .
+      - name: Create a unique test project identity
+        run: printf 'COMPOSE_PROJECT_NAME=saferepo-test-%s\n' "$(tr -d - </proc/sys/kernel/random/uuid)" >> "$GITHUB_ENV"
+
+      - name: Validate production Compose templates
+        env:
+          CADDY_SITE_ADDRESS: example.invalid
+          SAFEREPO_INGRESS_TOKEN: '1111111111111111111111111111111111111111111111111111111111111111'
+          MONGODB_URI: mongodb://fixture:synthetic@mongo:27017/saferepo?authSource=saferepo
+          GITHUB_TOKEN_ACTIVE_KEY_ID: fixture
+          GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.prod.yml config --quiet
+          docker compose --env-file /dev/null -f docker-compose.prod.yml --profile embedded-mongo config --quiet
+
+      - name: Build isolated test images
+        id: images
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.test.yml config --quiet
+          docker compose --env-file /dev/null -f docker-compose.test.yml build
 
       - name: Run linter
-        run: npm run lint
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: docker run --rm --network none "${COMPOSE_PROJECT_NAME}-tests" npm run lint
 
       - name: Run TypeScript typecheck
-        run: npm run typecheck
-
-      - name: Run dependency audit
-        run: npm audit --omit=dev --audit-level=high
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: docker run --rm --network none "${COMPOSE_PROJECT_NAME}-tests" npm run typecheck
 
       - name: Run tests with coverage
-        run: npm run test:coverage
-        env:
-          NODE_ENV: test
-          MONGODB_URI: mongodb://admin:password@localhost:27017/saferepo_test?authSource=admin
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.test.yml up -d --wait test-mongo
+          docker compose --env-file /dev/null -f docker-compose.test.yml run --rm --no-deps -T tests
+
+      - name: Run dependency audit
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: docker run --rm --workdir /app "${COMPOSE_PROJECT_NAME}-tests" npm audit --omit=dev --audit-level=high
 
       - name: Run production build
-        run: npm run build
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: |
+          docker run --rm \
+            -e MONGODB_URI=mongodb://127.0.0.1:1/build_placeholder \
+            -e GITHUB_APP_ID=ci-placeholder-app-id \
+            -e GITHUB_CLIENT_ID=ci-placeholder-client-id \
+            -e GITHUB_CLIENT_SECRET=ci-placeholder-client-secret \
+            -e SESSION_SECRET=ci-placeholder-session-secret-32-chars-long \
+            -e NEXT_PUBLIC_APP_URL=http://localhost:3000 \
+            -e ALLOWED_ORIGINS=http://localhost:3000 \
+            "${COMPOSE_PROJECT_NAME}-tests" npm run build
+
+      - name: Remove the disposable test stack
+        if: ${{ always() && env.COMPOSE_PROJECT_NAME != '' }}
+        run: docker compose --env-file /dev/null -f docker-compose.test.yml down
+
+  packaging:
+    name: Build production container images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build web, worker, and egress images
         env:
-          MONGODB_URI: mongodb://localhost:27017/saferepo
-          GITHUB_APP_ID: ci-placeholder-app-id
-          GITHUB_CLIENT_ID: ci-placeholder-client-id
-          GITHUB_CLIENT_SECRET: ci-placeholder-client-secret
-          SESSION_SECRET: ci-placeholder-session-secret-32-chars-long
-          NEXT_PUBLIC_APP_URL: http://localhost:3000
-          ALLOWED_ORIGINS: http://localhost:3000
+          CADDY_SITE_ADDRESS: example.invalid
+          SAFEREPO_INGRESS_TOKEN: '1111111111111111111111111111111111111111111111111111111111111111'
+          MONGODB_URI: mongodb://fixture:synthetic@mongo:27017/saferepo?authSource=saferepo
+          GITHUB_TOKEN_ACTIVE_KEY_ID: fixture
+          GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+        run: docker compose --env-file /dev/null -f docker-compose.prod.yml build web worker worker-egress
+
+      - name: Validate the worker egress configuration
+        run: docker run --rm --network none saferepo-worker-egress:1 -k parse
+
+      - name: Verify the worker proxy allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="saferepo-egress-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          client_net="$fixture-client"
+          uplink_net="$fixture-uplink"
+          cleanup() {
+            docker rm -f "$fixture" >/dev/null 2>&1 || true
+            docker network rm "$client_net" "$uplink_net" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker network create --internal "$client_net"
+          docker network create "$uplink_net"
+          docker run -d --name "$fixture" --network "name=$uplink_net,gw-priority=1" saferepo-worker-egress:1
+          docker network connect "$client_net" "$fixture"
+          docker run --rm --network "$client_net" -e NODE_USE_ENV_PROXY=1 \
+            -e "HTTPS_PROXY=http://$fixture:3128" -e "FIXTURE_PROXY=$fixture" node:24.19.0-alpine node -e '
+              const net = require("node:net");
+              const targets = ["https://github.com/", "https://api.osv.dev/"];
+              void (async () => {
+                for (const target of targets) {
+                  const response = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+                  if (response.status < 200 || response.status >= 500) throw new Error("Proxy target unavailable");
+                  await response.body?.cancel();
+                }
+                await new Promise((resolve, reject) => {
+                  const socket = net.createConnection(3128, process.env.FIXTURE_PROXY);
+                  socket.setTimeout(5000, () => socket.destroy(new Error("Proxy denial timed out")));
+                  socket.once("error", reject);
+                  socket.once("connect", () => socket.write("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n"));
+                  socket.once("data", (data) => {
+                    socket.destroy();
+                    if (data.toString().startsWith("HTTP/1.1 403")) resolve();
+                    else reject(new Error("Proxy did not deny the non-allowlisted host"));
+                  });
+                });
+                console.log("Worker proxy reached GitHub and OSV and denied an unlisted host");
+              })().catch((error) => { console.error(error.message); process.exitCode = 1; });
+            '
+
+  trivy-smoke:
+    name: Scan a synthetic fixture with offline Trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Run Trivy with bounded per-scan storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="saferepo-trivy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          scanner=aquasec/trivy:0.59.1
+          docker volume create --label io.saferepo.purpose=ci-trivy "$fixture"
+          trap 'docker volume rm "$fixture"' EXIT
+
+          docker run --rm --mount "type=volume,src=$fixture,dst=/cache/db" "$scanner" \
+            image --download-db-only --timeout 5m --cache-dir /cache --db-repository ghcr.io/aquasecurity/trivy-db:2
+
+          docker run --rm --network none --mount "type=volume,src=$fixture,dst=/fixture" \
+            node:24.19.0-alpine sh -ec '
+              test "$(stat -c %s /fixture/trivy.db)" -le 2147483648
+              mkdir -p /fixture/scan-fixture /fixture/scan-fixture-cache/db
+              printf "%s\n" "{\"name\":\"fixture\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"packages\":{}}" > /fixture/scan-fixture/package-lock.json
+              cp /fixture/trivy.db /fixture/metadata.json /fixture/scan-fixture-cache/db/
+              chown -R 1001:1001 /fixture/scan-fixture-cache
+              chmod 660 /fixture/scan-fixture-cache/db/trivy.db
+              chmod 444 /fixture/scan-fixture-cache/db/metadata.json
+            '
+
+          docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --tmpfs /home/scanner:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1001 \
+            --cap-drop ALL --security-opt no-new-privileges --user 1000:1001 --cpus 1 --memory 512m --pids-limit 256 \
+            -e HOME=/home/scanner -e TRIVY_CACHE_DIR=/saferepo-trivy-cache \
+            --mount "type=volume,src=$fixture,dst=/src,volume-subpath=scan-fixture,volume-nocopy,readonly" \
+            --mount "type=volume,src=$fixture,dst=/saferepo-trivy-cache,volume-subpath=scan-fixture-cache,volume-nocopy" \
+            --ulimit fsize=2147483648:2147483648 --workdir /src \
+            --entrypoint /bin/sh "$scanner" -ceu \
+            'printf "%s\n" "{}" > /tmp/trivy.yaml; exec /usr/local/bin/trivy "$@"' \
+            saferepo-trivy fs --config /tmp/trivy.yaml --ignorefile /dev/null --cache-backend memory \
+            --format json --offline-scan --skip-db-update --skip-java-db-update --scanners vuln /src \
+            | docker run --rm -i --network none node:24.19.0-alpine node -e '
+                const report = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                if (report.SchemaVersion !== 2 || report.ArtifactType !== "filesystem") process.exit(1);
+                console.log("Offline Trivy completed with a filesystem report");
+              '

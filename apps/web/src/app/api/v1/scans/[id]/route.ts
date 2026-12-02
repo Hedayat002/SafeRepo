@@ -11,6 +11,7 @@ import {
   ConflictError,
 } from '@/lib/errors';
 import { checkRateLimit, applyRateLimitHeaders } from '@/lib/rate-limit';
+import { requireAllowedOrigin } from '@/lib/request-security';
 
 /**
  * GET /api/v1/scans/:id
@@ -82,10 +83,11 @@ export async function GET(
  * - Returns 204 No Content on success.
  */
 export async function DELETE(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ): Promise<NextResponse> {
   try {
+    requireAllowedOrigin(request.headers);
     const { user } = await requireAuth();
 
     // Rate limiting: 10 deletions per minute per user
@@ -135,8 +137,8 @@ export async function DELETE(
 
     // Cascade delete findings and scan
     await Promise.all([
-      Finding.deleteMany({ scanId: id }),
-      Scan.deleteOne({ _id: id }),
+      Finding.deleteMany({ scanId: id, userId: user._id }),
+      Scan.deleteOne({ _id: id, userId: user._id }),
     ]);
 
     const response = new NextResponse(null, { status: 204 });

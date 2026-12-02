@@ -10,7 +10,6 @@ import * as osvModule from '../osv';
 import * as gitleaksModule from '../gitleaks';
 import * as ecosystemModule from '../ecosystem';
 import * as workspaceModule from '../workspace';
-import * as runnerModule from '../runner';
 import { ScannerTimeoutError } from '../runner';
 
 describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
@@ -204,7 +203,7 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
       durationMs: 100,
     });
 
-    // OSV has 0 coordinates -> succeeds with 0
+    // OSV has no applicable manifests.
     // Gitleaks succeeds
     vi.spyOn(gitleaksModule, 'executeGitleaksScan').mockResolvedValue({
       status: 'success',
@@ -220,7 +219,7 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
 
     expect(result.status).toBe('completed');
     expect(result.scanners).toContain('trivy');
-    expect(result.scanners).toContain('osv');
+    expect(result.scanners).not.toContain('osv');
     expect(result.scanners).toContain('gitleaks');
     expect(result.scanners).not.toContain('semgrep');
     expect(result.scannerErrors).toHaveLength(1);
@@ -251,7 +250,6 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
       manifests: { node: [], python: [] },
     });
 
-    vi.spyOn(runnerModule, 'killDockerContainer').mockResolvedValue();
     const cleanSpy = vi.spyOn(workspaceModule, 'cleanupWorkspace').mockResolvedValue();
 
     vi.spyOn(semgrepModule, 'executeSemgrepScan').mockRejectedValue(
@@ -285,15 +283,15 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
     });
 
     vi.spyOn(ecosystemModule, 'detectEcosystems').mockResolvedValue({
-      hasNode: false,
+      hasNode: true,
       hasPython: false,
-      coordinates: [{ name: 'pkg', version: '1.0.0', ecosystem: 'npm', manifestPath: 'package.json' }],
+      coordinates: [],
       manifests: { node: ['package.json'], python: [] },
     });
 
     vi.spyOn(semgrepModule, 'executeSemgrepScan').mockRejectedValue(new Error('Semgrep crash'));
     vi.spyOn(trivyModule, 'executeTrivyScan').mockRejectedValue(new Error('Trivy crash'));
-    vi.spyOn(osvModule, 'executeOsvScan').mockRejectedValue(new Error('OSV network failure'));
+    const osv = vi.spyOn(osvModule, 'executeOsvScan');
     vi.spyOn(gitleaksModule, 'executeGitleaksScan').mockRejectedValue(new Error('Gitleaks crash'));
     vi.spyOn(workspaceModule, 'cleanupWorkspace').mockResolvedValue();
 
@@ -302,6 +300,8 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
     expect(result.status).toBe('failed');
     expect(result.scanners).toEqual([]);
     expect(result.scannerErrors).toHaveLength(4);
+    expect(result.warnings).toContain('Warning: OSV skipped (no supported exact dependency versions)');
+    expect(osv).not.toHaveBeenCalled();
 
     const dbScan = await Scan.findById(scan._id);
     expect(dbScan?.status).toBe('failed');
@@ -335,5 +335,26 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
     const result = await executeOrchestratedScan(nonExistentId, 'worker-404');
     expect(result.status).toBe('failed');
     expect(result.error).toBe('Scan not found');
+  });
+
+  it('keeps credentials and scanner work behind the job lease', async () => {
+    const scan = await Scan.create({
+      userId,
+      repositoryOwner: 'safe-org',
+      repositoryName: 'lease-fixture',
+      repositoryUrl: 'https://github.com/safe-org/lease-fixture',
+      branch: 'main',
+      status: 'cloning',
+      workerId: 'owning-worker',
+    });
+    const readCredential = vi.fn().mockResolvedValue('synthetic-credential');
+    const acquire = vi.spyOn(acquisitionModule, 'acquireRepository');
+
+    const result = await executeOrchestratedScan(scan._id.toString(), 'other-worker', readCredential);
+
+    expect(result.status).toBe('failed');
+    expect(readCredential).not.toHaveBeenCalled();
+    expect(acquire).not.toHaveBeenCalled();
+    expect((await Scan.findById(scan.id))?.workerId).toBe('owning-worker');
   });
 });

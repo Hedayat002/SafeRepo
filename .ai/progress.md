@@ -1,5 +1,9 @@
 # SafeRepo Progress Log
 
+### 2026-12-02 — Security recovery
+
+Recovery work continues on `security/docker-test-isolation` from `435528a`. See [the recovery tracker](../docs/SECURITY_RECOVERY.md) for current checks. Phase 10 cohorts remain pending.
+
 **Last Updated:** 2026-09-17<br>
 **Current Milestone:** Phase 09 (Steps 1–9 Complete — PENDING FINAL HUMAN REVIEW; Next: Phase 10)<br>
 **Committed Baseline:** `9fb53b0e9f6f5dacfd86c98851157f7fe7e08c61`

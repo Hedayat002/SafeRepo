@@ -55,7 +55,7 @@ Test API routes with real database and mocked external services.
 - Health check endpoint
 
 **Framework:** Vitest + Supertest
-**Test DB:** mongodb-memory-server (in-memory MongoDB for test isolation)
+**Test DB:** MongoDB 7 in the isolated Docker test stack
 
 ---
 
@@ -98,8 +98,7 @@ Validate scanner integration and output normalization.
 - Trivy: detects known CVEs in a test `package-lock.json`
 - Gitleaks: detects planted test secrets, verifies redaction
 - OSV API: returns expected vulnerabilities for known packages
-- npm audit: produces expected output for a test `package-lock.json`
-- pip-audit: produces expected output for a test `requirements.txt` (where applicable)
+- Repository-level npm audit and pip-audit scenarios are deferred under FR-10.
 - Normalization: each scanner's raw output maps correctly to the unified findings schema
 - Partial failure: one scanner failing does not prevent other results from being stored
 
@@ -172,7 +171,7 @@ Validate graceful handling of errors and timeouts.
 | Vitest | Unit and integration tests |
 | Supertest | HTTP-level API testing |
 | Playwright | End-to-end browser tests |
-| mongodb-memory-server | In-memory MongoDB for test isolation |
+| MongoDB 7 in Linux Docker | Disposable database on a dedicated test network |
 
 No additional test tooling without justification.
 
@@ -180,22 +179,16 @@ No additional test tooling without justification.
 
 ## Running Tests
 
-```bash
-npm run test          # unit + integration
-npm run test:e2e      # playwright (requires running app)
-npm run test:coverage # coverage report
-```
-
-CI runs all tests on push/PR. Build fails if tests fail or coverage drops below threshold.
+Follow [the Docker test guide](TESTING.md) and [the CI workflow](../.github/workflows/ci.yml) for automated checks. Treat Playwright and operational end-to-end scenarios as planned validation where an automated suite is unavailable.
 
 ---
 
 ## Test Data
 
 - Use a fixed, version-controlled test repository with known vulnerabilities, secrets, and dependency issues for scanner integration tests
-- Use mongodb-memory-server for database tests (isolated per test suite)
+- Use the isolated Compose database with disposable storage and a run-scoped application user
 - Seed data for integration tests created in test setup, cleaned up in teardown
-- No hardcoded credentials in test fixtures
+- Use synthetic credentials reserved for the isolated test environment
 
 ---
 
