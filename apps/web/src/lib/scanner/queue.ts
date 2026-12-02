@@ -132,18 +132,10 @@ export async function updateScanHeartbeat(
  */
 export async function checkAndHandleScanCancellation(
   scanId: string,
-  workerId: string
+  workerId: string,
+  abortController?: AbortController
 ): Promise<boolean> {
-  const scan = await Scan.findOne({
-    _id: scanId,
-    workerId,
-    status: { $in: ['cloning', 'scanning', 'normalizing'] },
-    cancelRequested: true,
-  });
-
-  if (!scan) return false;
-
-  const result = await Scan.findOneAndUpdate(
+  const scan = await Scan.findOneAndUpdate(
     {
       _id: scanId,
       workerId,
@@ -160,13 +152,23 @@ export async function checkAndHandleScanCancellation(
     { returnDocument: 'after' }
   );
 
-  if (!result) return false;
+  if (!scan) return false;
 
+  abortController?.abort();
   logger.info({ scanId, workerId }, 'Active scan cancelled by worker');
 
-  // Purge partial findings
+  // Stop scanner containers before removing their inputs.
+  for (const scanner of DOCKER_SCANNERS) {
+    const containerName = `saferepo-scan-${scanId}-${scanner}`;
+    try {
+      await killDockerContainer(containerName);
+    } catch (err) {
+      logger.warn({ scanId, containerName, err }, 'Failed to kill container on cancellation');
+    }
+  }
+
   try {
-    await Finding.deleteMany({ scanId: scan._id });
+    await Finding.deleteMany({ scanId: scan._id, userId: scan.userId });
   } catch (err) {
     logger.warn({ scanId, err }, 'Failed to purge partial findings on cancellation');
   }
@@ -177,16 +179,6 @@ export async function checkAndHandleScanCancellation(
       await cleanupWorkspace(scan.workspacePath);
     } catch (err) {
       logger.warn({ scanId, err }, 'Failed to clean workspace on cancellation');
-    }
-  }
-
-  // Kill active Docker containers
-  for (const scanner of DOCKER_SCANNERS) {
-    const containerName = `saferepo-scan-${scanId}-${scanner}`;
-    try {
-      await killDockerContainer(containerName);
-    } catch (err) {
-      logger.warn({ scanId, containerName, err }, 'Failed to kill container on cancellation');
     }
   }
 
@@ -369,10 +361,9 @@ export function createScanWorker(
       checking = true;
       try {
         // Check for cancellation requested by user
-        const wasCancelled = await checkAndHandleScanCancellation(scanId, workerId);
+        const wasCancelled = await checkAndHandleScanCancellation(scanId, workerId, abortController);
         if (wasCancelled) {
           logger.info({ scanId, workerId }, 'Heartbeat detected cancellation requested — aborted scan');
-          abortController?.abort();
           stopHeartbeat(scanId);
           return;
         }

@@ -51,6 +51,8 @@ The embedded database is opt-in via the `embedded-mongo` Compose profile. Its im
 
 ## Merge and beta gates
 
+The cancellation regression exercises the real worker heartbeat against disposable MongoDB. It checks that the worker receives the abort signal before scanner teardown and workspace cleanup. Full worker-topology validation remains a beta gate.
+
 - Require passing Docker CI and review the branch's dependency and configuration changes before merging.
 - Exercise worker lease loss, cancellation and workspace cleanup with deployed service topology in a disposable staging stack.
 - Validate authenticated private acquisition with separately authorized test credentials and a designated test repository.

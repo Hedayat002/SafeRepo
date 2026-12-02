@@ -390,7 +390,11 @@ describe('Phase 06 — Queue, Worker & Reconciliation Sweeper', () => {
     });
 
     it('purges partial findings and cleans workspace upon cancellation', async () => {
-      const killDockerSpy = vi.spyOn(runnerModule, 'killDockerContainer').mockResolvedValue();
+      const controller = new AbortController();
+      const abortDuringKill: boolean[] = [];
+      const killDockerSpy = vi.spyOn(runnerModule, 'killDockerContainer').mockImplementation(async () => {
+        abortDuringKill.push(controller.signal.aborted);
+      });
       const cleanWorkspaceSpy = vi.spyOn(workspaceModule, 'cleanupWorkspace').mockResolvedValue();
 
       const scan = await Scan.create({
@@ -420,15 +424,19 @@ describe('Phase 06 — Queue, Worker & Reconciliation Sweeper', () => {
 
       expect(await Finding.countDocuments({ scanId: scan._id })).toBe(1);
 
-      const cancelled = await checkAndHandleScanCancellation(scan._id.toString(), 'worker-cleanup');
+      const cancelled = await checkAndHandleScanCancellation(scan._id.toString(), 'worker-cleanup', controller);
       expect(cancelled).toBe(true);
 
       expect(await Finding.countDocuments({ scanId: scan._id })).toBe(0);
       expect(cleanWorkspaceSpy).toHaveBeenCalledWith('/tmp/saferepo/cancel-test');
-      expect(killDockerSpy).toHaveBeenCalled();
+      expect(abortDuringKill).toEqual([true, true, true]);
+      expect(killDockerSpy.mock.invocationCallOrder.at(-1)).toBeLessThan(
+        cleanWorkspaceSpy.mock.invocationCallOrder[0]
+      );
     });
 
     it('worker abortSignal triggers when heartbeat detects cancellation', async () => {
+      vi.spyOn(runnerModule, 'killDockerContainer').mockResolvedValue();
       const scan = await enqueueScanJob({
         userId,
         repositoryOwner: 'safe-org',
@@ -439,26 +447,25 @@ describe('Phase 06 — Queue, Worker & Reconciliation Sweeper', () => {
 
       let observedAbort = false;
 
-      const worker = createScanWorker(async (claimedScan, workerId, abortSignal) => {
-        abortSignal?.addEventListener('abort', () => {
-          observedAbort = true;
+      const worker = createScanWorker(async (claimedScan, _workerId, abortSignal) => {
+        const stopped = new Promise<void>((resolve) => {
+          abortSignal?.addEventListener('abort', () => {
+            observedAbort = true;
+            resolve();
+          }, { once: true });
         });
 
-        // Set cancelRequested while scan is executing
         await Scan.updateOne({ _id: claimedScan._id }, { $set: { cancelRequested: true } });
-
-        // Trigger check
-        await checkAndHandleScanCancellation(claimedScan._id.toString(), workerId);
+        await stopped;
       });
       activeWorkers.push(worker);
 
       await worker.start();
-      await new Promise((r) => setTimeout(r, 200));
+      await vi.waitFor(() => expect(observedAbort).toBe(true), { timeout: 20_000 });
 
       const finalScan = await Scan.findById(scan._id);
       expect(finalScan?.status).toBe('failed');
       expect(finalScan?.error).toBe('Scan cancelled by user');
-      expect(observedAbort).toBeDefined();
 
       await worker.stop(500);
     });
