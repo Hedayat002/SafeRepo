@@ -1,0 +1,34 @@
+# Standalone disposable test stack. Never combine with the production Compose file.
+services:
+  test-mongo:
+    image: mongo:7.0.18-jammy
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: saferepo-test
+      MONGO_INITDB_ROOT_PASSWORD: disposable-test-only
+    tmpfs:
+      - /data/db
+      - /data/configdb
+    networks: [test-only]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--username", "saferepo-test", "--password", "disposable-test-only", "--authenticationDatabase", "admin", "--eval", "db.adminCommand({ping: 1}).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  tests:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile.test
+    environment:
+      NODE_ENV: test
+      SAFEREPO_TEST_CONTAINER: "1"
+      MONGOMS_RUNTIME_DOWNLOAD: "false"
+    networks: [test-only]
+    depends_on:
+      test-mongo:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+networks:
+  test-only:
+    internal: true
