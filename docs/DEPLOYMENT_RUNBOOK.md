@@ -421,7 +421,7 @@ docker pull aquasec/trivy:0.59.1
 docker pull zricethezav/gitleaks:v8.24.0
 ```
 
-Provision a fresh Trivy cache with the pinned Trivy image in a trusted maintenance container. Use `image --download-db-only --cache-dir /cache` with the designated `<compose-project>_saferepo_trivy_db` volume mounted to `/cache/db`. Only this maintenance operation needs registry connectivity. Refresh the offline database with the worker stopped and confirm both `trivy.db` and `metadata.json` are present. The worker and scanner mount the provisioned cache read-only. Scanning reports a failure when the cache is missing or stale.
+Provision a fresh Trivy cache with the pinned Trivy image in a trusted maintenance container. Use `image --download-db-only --cache-dir /cache` with the designated `<compose-project>_saferepo_trivy_db` volume mounted to `/cache/db`. Only this maintenance operation needs registry connectivity. Refresh the offline database with the worker stopped and confirm both `trivy.db` and `metadata.json` are present. The worker reads the provisioned cache from a read-only mount and stages a writable database file for each scanner invocation. Reserve up to 2 GiB of workspace disk per concurrent Trivy scan. A missing, stale, or oversized database produces a visible incomplete result.
 
 The worker mounts workspaces on its project-scoped named volume. Individual scanners receive a read-only mount of their own scan's subdirectory. The production Compose topology requires Docker Engine support for volume subpaths and Docker Compose support for `gw_priority` (Compose 2.33.1 or newer).
 The worker egress proxy permits HTTPS CONNECT to `github.com`, `api.github.com`, and `api.osv.dev`. The offline scanner containers use `--network=none`.

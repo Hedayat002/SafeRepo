@@ -43,7 +43,7 @@ Severity estimates describe the effect if the relevant prerequisite is present. 
 | DEP-01, BUILD-01 | Updated Next.js, Mongoose, Zod, Sharp and source-map-js after the Docker audit reported five affected entries. Preserved installed workspace dependencies in production image stages. | Recheck the updated production lockfile, build and image packaging. Mongoose and Zod manifest ranges previously disagreed with the major versions installed by the old lockfile. |
 | DB-01 | Opt-in authenticated embedded MongoDB with a dedicated volume and application role. | The bootstrap created and authenticated the database-scoped synthetic application user in a disposable Docker instance. Existing data requires a separately reviewed migration. |
 
-The Alpine package mirror was denied by the cloud egress policy. GitHub Actions covers Docker image packaging. The Debian-based test runner uses Docker without installing project dependencies on the host.
+The Alpine package mirror was denied by the cloud egress policy. The [first GitHub Actions run](https://github.com/Hedayat002/SafeRepo/actions/runs/46895070035) passed Docker lint, type checking, the complete coverage suite, the production dependency audit, the application build, and packaging for the web, worker, and egress images. The hosted runner used disposable infrastructure and synthetic configuration. CI also includes targeted smoke checks for worker egress and offline Trivy.
 
 ## Embedded MongoDB compatibility
 

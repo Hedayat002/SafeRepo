@@ -91,3 +91,92 @@ jobs:
           GITHUB_TOKEN_ACTIVE_KEY_ID: fixture
           GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
         run: docker compose --env-file /dev/null -f docker-compose.prod.yml build web worker worker-egress
+
+      - name: Validate the worker egress configuration
+        run: docker run --rm --network none saferepo-worker-egress:1 -k parse
+
+      - name: Verify the worker proxy allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="saferepo-egress-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          client_net="$fixture-client"
+          uplink_net="$fixture-uplink"
+          cleanup() {
+            docker rm -f "$fixture" >/dev/null 2>&1 || true
+            docker network rm "$client_net" "$uplink_net" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker network create --internal "$client_net"
+          docker network create "$uplink_net"
+          docker run -d --name "$fixture" --network "name=$uplink_net,gw-priority=1" saferepo-worker-egress:1
+          docker network connect "$client_net" "$fixture"
+          docker run --rm --network "$client_net" -e NODE_USE_ENV_PROXY=1 \
+            -e "HTTPS_PROXY=http://$fixture:3128" -e "FIXTURE_PROXY=$fixture" node:24.19.0-alpine node -e '
+              const net = require("node:net");
+              const targets = ["https://github.com/", "https://api.osv.dev/"];
+              void (async () => {
+                for (const target of targets) {
+                  const response = await fetch(target, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+                  if (response.status < 200 || response.status >= 500) throw new Error("Proxy target unavailable");
+                  await response.body?.cancel();
+                }
+                await new Promise((resolve, reject) => {
+                  const socket = net.createConnection(3128, process.env.FIXTURE_PROXY);
+                  socket.setTimeout(5000, () => socket.destroy(new Error("Proxy denial timed out")));
+                  socket.once("error", reject);
+                  socket.once("connect", () => socket.write("CONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n"));
+                  socket.once("data", (data) => {
+                    socket.destroy();
+                    if (data.toString().startsWith("HTTP/1.1 403")) resolve();
+                    else reject(new Error("Proxy did not deny the non-allowlisted host"));
+                  });
+                });
+                console.log("Worker proxy reached GitHub and OSV and denied an unlisted host");
+              })().catch((error) => { console.error(error.message); process.exitCode = 1; });
+            '
+
+  trivy-smoke:
+    name: Scan a synthetic fixture with offline Trivy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Run Trivy with bounded per-scan storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="saferepo-trivy-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          scanner=aquasec/trivy:0.59.1
+          docker volume create --label io.saferepo.purpose=ci-trivy "$fixture"
+          trap 'docker volume rm "$fixture"' EXIT
+
+          docker run --rm --mount "type=volume,src=$fixture,dst=/cache/db" "$scanner" \
+            image --download-db-only --timeout 5m --cache-dir /cache --db-repository ghcr.io/aquasecurity/trivy-db:2
+
+          docker run --rm --network none --mount "type=volume,src=$fixture,dst=/fixture" \
+            node:24.19.0-alpine sh -ec '
+              test "$(stat -c %s /fixture/trivy.db)" -le 2147483648
+              mkdir -p /fixture/scan-fixture /fixture/scan-fixture-cache/db
+              printf "%s\n" "{\"name\":\"fixture\",\"version\":\"1.0.0\",\"lockfileVersion\":3,\"packages\":{}}" > /fixture/scan-fixture/package-lock.json
+              cp /fixture/trivy.db /fixture/metadata.json /fixture/scan-fixture-cache/db/
+              chown -R 1001:1001 /fixture/scan-fixture-cache
+              chmod 660 /fixture/scan-fixture-cache/db/trivy.db
+              chmod 444 /fixture/scan-fixture-cache/db/metadata.json
+            '
+
+          docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+            --tmpfs /home/scanner:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1001 \
+            --cap-drop ALL --security-opt no-new-privileges --user 1000:1001 --cpus 1 --memory 512m --pids-limit 256 \
+            -e HOME=/home/scanner -e TRIVY_CACHE_DIR=/saferepo-trivy-cache \
+            --mount "type=volume,src=$fixture,dst=/src,volume-subpath=scan-fixture,volume-nocopy,readonly" \
+            --mount "type=volume,src=$fixture,dst=/saferepo-trivy-cache,volume-subpath=scan-fixture-cache,volume-nocopy" \
+            --ulimit fsize=2147483648:2147483648 --workdir /src \
+            --entrypoint /bin/sh "$scanner" -ceu \
+            'printf "%s\n" "{}" > /tmp/trivy.yaml; exec /usr/local/bin/trivy "$@"' \
+            saferepo-trivy fs --config /tmp/trivy.yaml --ignorefile /dev/null --cache-backend memory \
+            --format json --offline-scan --skip-db-update --skip-java-db-update --scanners vuln /src \
+            | docker run --rm -i --network none node:24.19.0-alpine node -e '
+                const report = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                if (report.SchemaVersion !== 2 || report.ArtifactType !== "filesystem") process.exit(1);
+                console.log("Offline Trivy completed with a filesystem report");
+              '
