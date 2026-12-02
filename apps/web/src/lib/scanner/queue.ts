@@ -31,6 +31,13 @@ import type { ScanQueueConfig } from '@/types';
 
 // ─── Scanner names for deterministic container naming ───
 const DOCKER_SCANNERS = ['semgrep', 'trivy', 'gitleaks'] as const;
+const SHUTDOWN_CLEANUP_MS = 5_000;
+
+export class WorkerShutdownError extends Error {
+  constructor() {
+    super('Scan worker shut down before completion');
+  }
+}
 
 // ─── Worker Configuration ───
 
@@ -295,9 +302,9 @@ export async function reconcileStaleScans(): Promise<number> {
     }
 
     // 2. Clean workspace directory
-    if (staleScan.workspacePath) {
+    if (result.workspacePath) {
       try {
-        await cleanupWorkspace(staleScan.workspacePath);
+        await cleanupWorkspace(result.workspacePath);
       } catch (err) {
         logger.warn({ scanId, err }, 'Failed to clean orphan workspace');
       }
@@ -305,7 +312,7 @@ export async function reconcileStaleScans(): Promise<number> {
 
     // 3. Purge partial findings
     try {
-      await Finding.deleteMany({ scanId: staleScan._id });
+      await Finding.deleteMany({ scanId: result._id, userId: result.userId });
     } catch (err) {
       logger.warn({ scanId, err }, 'Failed to purge partial findings');
     }
@@ -347,7 +354,7 @@ export function createScanWorker(
 
   let isShuttingDown = false;
   let isStarted = false;
-  let activeScans = 0;
+  const activeScans = new Map<string, AbortController>();
   let claimInProgress = false;
   let pollTimer: NodeJS.Timeout | null = null;
   let reconcileTimer: NodeJS.Timeout | null = null;
@@ -394,7 +401,7 @@ export function createScanWorker(
   }
 
   async function pollAndClaim(): Promise<void> {
-    if (isShuttingDown || claimInProgress || activeScans >= config.maxConcurrentScans) return;
+    if (isShuttingDown || claimInProgress || activeScans.size >= config.maxConcurrentScans) return;
     claimInProgress = true;
 
     try {
@@ -402,20 +409,20 @@ export function createScanWorker(
       if (!scan) return;
 
       const scanId = scan._id.toString();
-      activeScans++;
+      const abortController = new AbortController();
+      activeScans.set(scanId, abortController);
 
       logger.info(
-        { scanId, workerId, activeScans },
+        { scanId, workerId, activeScans: activeScans.size },
         'Worker claimed scan job'
       );
-
-      const abortController = new AbortController();
 
       // Start heartbeat for this scan with cancellation detection
       startHeartbeat(scanId, abortController);
 
       // Execute scan in background (don't block the poll loop)
-      executeFn(scan, workerId, abortController.signal)
+      void Promise.resolve()
+        .then(() => executeFn(scan, workerId, abortController.signal))
         .catch((err) => {
           logger.error(
             { scanId, err: err instanceof Error ? err.message : String(err) },
@@ -424,9 +431,9 @@ export function createScanWorker(
         })
         .finally(() => {
           stopHeartbeat(scanId);
-          activeScans--;
+          activeScans.delete(scanId);
           logger.info(
-            { scanId, activeScans },
+            { scanId, activeScans: activeScans.size },
             'Worker finished scan job'
           );
         });
@@ -444,6 +451,7 @@ export function createScanWorker(
     // Immediate first poll
     await pollAndClaim();
 
+    if (isShuttingDown) return;
     // Schedule periodic polling
     pollTimer = setInterval(async () => {
       await pollAndClaim();
@@ -521,6 +529,7 @@ export function createScanWorker(
         );
       }
 
+      if (isShuttingDown) return;
       // 2. Start periodic reconciliation & retention
       startReconciliation();
       startRetention();
@@ -533,7 +542,7 @@ export function createScanWorker(
       if (!isStarted || isShuttingDown) return;
       isShuttingDown = true;
 
-      logger.info({ workerId, activeScans }, 'Initiating graceful worker shutdown');
+      logger.info({ workerId, activeScans: activeScans.size }, 'Initiating graceful worker shutdown');
 
       // Stop polling for new jobs
       if (pollTimer) {
@@ -554,17 +563,20 @@ export function createScanWorker(
       }
 
       // Wait for active scans to complete (with grace period)
-      const shutdownStart = Date.now();
+      const graceDeadline = Date.now() + shutdownGraceMs;
+      while ((claimInProgress || activeScans.size > 0) && Date.now() < graceDeadline) {
+        await new Promise((r) => setTimeout(r, Math.min(100, graceDeadline - Date.now())));
+      }
 
-      while (activeScans > 0) {
-        if (Date.now() - shutdownStart > shutdownGraceMs) {
-          logger.warn(
-            { activeScans },
-            'Shutdown grace period expired — aborting active scans'
-          );
-          break;
+      if (claimInProgress || activeScans.size > 0) {
+        logger.warn({ activeScans: activeScans.size }, 'Shutdown grace period expired');
+        const cleanupDeadline = Date.now() + SHUTDOWN_CLEANUP_MS;
+        while ((claimInProgress || activeScans.size > 0) && Date.now() < cleanupDeadline) {
+          for (const controller of activeScans.values()) {
+            if (!controller.signal.aborted) controller.abort(new WorkerShutdownError());
+          }
+          await new Promise((r) => setTimeout(r, Math.min(100, cleanupDeadline - Date.now())));
         }
-        await new Promise((r) => setTimeout(r, 100));
       }
 
       // Clean up remaining heartbeat timers
@@ -574,10 +586,13 @@ export function createScanWorker(
       }
 
       isStarted = false;
+      if (claimInProgress || activeScans.size > 0) {
+        throw new Error('Worker cleanup did not finish before the shutdown deadline');
+      }
       logger.info({ workerId }, 'Worker shutdown complete');
     },
 
-    getActiveCount: () => activeScans,
+    getActiveCount: () => activeScans.size,
     isRunning: () => isStarted && !isShuttingDown,
   };
 }

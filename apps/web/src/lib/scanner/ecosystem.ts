@@ -33,6 +33,12 @@ const PYTHON_MANIFEST_FILES = new Set([
   'poetry.lock',
 ]);
 
+const OSV_EXTRACTORS: Partial<Record<string, (content: string, manifestPath: string) => DependencyCoordinate[]>> = {
+  'package-lock.json': extractPackageLockCoordinates,
+  'requirements.txt': extractRequirementsCoordinates,
+  'Pipfile.lock': extractPipfileLockCoordinates,
+};
+
 /**
  * Normalizes Python package names according to PEP 503:
  * Converts to lowercase and replaces runs of [-_.]+ with a single dash.
@@ -337,10 +343,10 @@ async function discoverManifestFiles(
 export async function detectEcosystems(
   workspacePath: string,
   maxDepth = 3
-): Promise<EcosystemDetectionResult> {
+): Promise<EcosystemDetectionResult & { osvCoverageGaps?: string[] }> {
   const manifests = await discoverManifestFiles(workspacePath, maxDepth);
 
-  const result: EcosystemDetectionResult = {
+  const result: EcosystemDetectionResult & { osvCoverageGaps?: string[] } = {
     hasNode: false,
     hasPython: false,
     coordinates: [],
@@ -351,6 +357,8 @@ export async function detectEcosystems(
   };
 
   const seenCoordinateKeys = new Set<string>();
+  const coverageGaps: string[] = [];
+  const manifestPaths = new Set(manifests.map(({ manifestPath }) => manifestPath));
 
   for (const manifest of manifests) {
     const { manifestPath, fullPath, filename } = manifest;
@@ -358,63 +366,37 @@ export async function detectEcosystems(
     if (NODE_MANIFEST_FILES.has(filename)) {
       result.hasNode = true;
       result.manifests.node.push(manifestPath);
-
-      if (filename === 'package-lock.json') {
-        try {
-          const content = await fs.readFile(fullPath, 'utf-8');
-          const coords = extractPackageLockCoordinates(content, manifestPath);
-          for (const coord of coords) {
-            const key = `${coord.ecosystem}:${coord.name}:${coord.version}:${coord.manifestPath}`;
-            if (!seenCoordinateKeys.has(key)) {
-              seenCoordinateKeys.add(key);
-              result.coordinates.push(coord);
-            }
-          }
-        } catch (err) {
-          logger.warn({ manifestPath, err }, 'Failed to read package-lock.json');
-        }
-      }
-      // Note: package.json, yarn.lock, pnpm-lock.yaml are detected as hasNode,
-      // but exact OSV coordinates are NOT extracted to avoid range estimation or ad-hoc YAML parsing.
-    }
-
-    if (PYTHON_MANIFEST_FILES.has(filename)) {
+    } else {
       result.hasPython = true;
       result.manifests.python.push(manifestPath);
+    }
 
-      if (filename === 'requirements.txt') {
-        try {
-          const content = await fs.readFile(fullPath, 'utf-8');
-          const coords = extractRequirementsCoordinates(content, manifestPath);
-          for (const coord of coords) {
-            const key = `${coord.ecosystem}:${coord.name}:${coord.version}:${coord.manifestPath}`;
-            if (!seenCoordinateKeys.has(key)) {
-              seenCoordinateKeys.add(key);
-              result.coordinates.push(coord);
-            }
-          }
-        } catch (err) {
-          logger.warn({ manifestPath, err }, 'Failed to read requirements.txt');
-        }
-      } else if (filename === 'Pipfile.lock') {
-        try {
-          const content = await fs.readFile(fullPath, 'utf-8');
-          const coords = extractPipfileLockCoordinates(content, manifestPath);
-          for (const coord of coords) {
-            const key = `${coord.ecosystem}:${coord.name}:${coord.version}:${coord.manifestPath}`;
-            if (!seenCoordinateKeys.has(key)) {
-              seenCoordinateKeys.add(key);
-              result.coordinates.push(coord);
-            }
-          }
-        } catch (err) {
-          logger.warn({ manifestPath, err }, 'Failed to read Pipfile.lock');
+    const extract = OSV_EXTRACTORS[filename];
+    if (!extract) {
+      const siblingLock = path.posix.join(path.posix.dirname(manifestPath), 'package-lock.json');
+      if (filename !== 'package.json' || !manifestPaths.has(siblingLock)) {
+        coverageGaps.push(manifestPath);
+      }
+      continue;
+    }
+
+    try {
+      const coordinates = extract(await fs.readFile(fullPath, 'utf-8'), manifestPath);
+      if (coordinates.length === 0) coverageGaps.push(manifestPath);
+
+      for (const coordinate of coordinates) {
+        const key = `${coordinate.ecosystem}:${coordinate.name}:${coordinate.version}:${manifestPath}`;
+        if (!seenCoordinateKeys.has(key)) {
+          seenCoordinateKeys.add(key);
+          result.coordinates.push(coordinate);
         }
       }
-      // Note: pyproject.toml and poetry.lock are detected as hasPython,
-      // but exact OSV coordinates are NOT extracted to avoid ad-hoc TOML parsing.
+    } catch {
+      coverageGaps.push(manifestPath);
+      logger.warn({ manifestPath }, 'Failed to extract dependency coordinates');
     }
   }
 
+  if (coverageGaps.length > 0) result.osvCoverageGaps = coverageGaps;
   return result;
 }

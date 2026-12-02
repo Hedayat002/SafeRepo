@@ -10,6 +10,7 @@ import {
   reconcileStaleScans,
   checkAndHandleScanCancellation,
   createScanWorker,
+  WorkerShutdownError,
   type ScanWorker,
 } from '../queue';
 import * as runnerModule from '../runner';
@@ -294,6 +295,39 @@ describe('Phase 06 — Queue, Worker & Reconciliation Sweeper', () => {
   });
 
   describe('createScanWorker Lifecycle', () => {
+    it('signals active scans after the grace period and waits for their cleanup', async () => {
+      await enqueueScanJob({
+        userId,
+        repositoryOwner: 'safe-org',
+        repositoryName: 'worker-shutdown',
+        repositoryUrl: 'https://github.com/safe-org/worker-shutdown',
+        branch: 'main',
+      });
+
+      let reason: unknown;
+      const finishCleanup = vi.fn();
+      const worker = createScanWorker(async (_scan, _workerId, signal) => {
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener('abort', () => {
+            reason = signal.reason;
+            resolve();
+          }, { once: true });
+        });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        finishCleanup();
+      });
+      activeWorkers.push(worker);
+
+      await worker.start();
+      expect(worker.getActiveCount()).toBe(1);
+      await worker.stop(0);
+
+      expect(reason).toBeInstanceOf(WorkerShutdownError);
+      expect(finishCleanup).toHaveBeenCalledOnce();
+      expect(worker.getActiveCount()).toBe(0);
+      expect(worker.isRunning()).toBe(false);
+    });
+
     it('claims and executes jobs, respecting concurrency limit', async () => {
       await enqueueScanJob({
         userId,

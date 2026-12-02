@@ -107,9 +107,9 @@ The following matrix distinguishes the practical baseline for the single-host 10
 | **RAM** | 4 GB RAM | 8 GB RAM (or 4 GB Web + 8 GB Worker VM) |
 | **Storage** | 40 GB SSD (NVMe preferred) | 80 GB NVMe SSD |
 | **Network** | 100 Mbps, Static Public IPv4 | 1 Gbps, Static Public IPv4 + IPv6 |
-| **Docker Engine** | Docker Engine `24.x` or `26.x`+ | Docker Engine `26.x`+ |
-| **Docker Compose** | Compose Plugin `v2.20`+ | Compose Plugin `v2.26`+ |
-| **Node.js (Host)** | Node.js `24.19.0` LTS (for host CLI validation) | Node.js `24.19.0` LTS |
+| **Docker Engine** | Docker Engine 28 or newer | Docker Engine 28 or newer |
+| **Docker Compose** | Compose plugin 2.33.1 or newer | Compose plugin 2.33.1 or newer |
+| **Node.js Runtime** | Pinned Node.js 24 Linux containers | Pinned Node.js 24 Linux containers |
 
 ---
 
@@ -430,23 +430,25 @@ The worker egress proxy permits HTTPS CONNECT to `github.com`, `api.github.com`,
 
 ## 10. Configuration Validation
 
-SafeRepo provides an automated, read-only pre-flight validation utility (`scripts/validate-production.ts`) that verifies the environment before containers are started.
+Render the production Compose topology with fixture values and validate the resolved JSON inside a Linux container. The validator reads stdin and needs no Docker socket. This check starts no SafeRepo services and does not load deployment configuration.
 
-### Validation Scope
-- **Deterministic Read-Only Checks:** Operates without modifying files or making network requests.
-- **Compose Configuration Validation:** Confirms syntax, service definitions, network bindings, and resource constraints.
-- **Security Invariants:** Enforces that Web has zero Docker socket mounts, Worker has no direct socket mount, Docker proxy is read-only, and container ports are properly restricted.
-- **Image & Runtime Expectations** cover Dockerfile identities, scanner image pinning, and the application's required variable names.
-
-### Running Validation
-Validate Compose with the selected environment and profile. Use a synthetic
-environment when reviewing recovery changes in CI.
 ```bash
-docker compose -f docker-compose.prod.yml --env-file .env.production config -q
+set -o pipefail
+export CADDY_SITE_ADDRESS=example.invalid
+export SAFEREPO_INGRESS_TOKEN=1111111111111111111111111111111111111111111111111111111111111111
+export MONGODB_URI='mongodb://fixture:synthetic@mongo:27017/saferepo?authSource=saferepo'
+export GITHUB_TOKEN_ACTIVE_KEY_ID=fixture
+export GITHUB_TOKEN_ENCRYPTION_KEYS='fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+
+docker compose --project-name saferepo-config-fixture --env-file /dev/null --profile embedded-mongo -f docker-compose.prod.yml config --format json \
+  | docker run --rm -i --network none \
+      --mount type=bind,src="$PWD/scripts/validate-production.ts",dst=/validator.ts,readonly \
+      node:24.19.0-alpine node /validator.ts
 ```
 
-The command exits successfully when the configuration is valid. Resolve any
-reported errors before proceeding.
+The fixture values are intentionally public. Run the command in a disposable shell. Before an approved deployment, validate the real selected profile separately with Compose quiet mode. Topology assertions and HTTP smoke checks complement live service, scanner, and worker validation.
+
+For a planned database migration, record the old and new volume names, take a verified backup, and test the restore on an isolated host with fresh storage. Keep the old data volume and image set until rollback has been tested. Keep the token encryption keyring available to the rollback release and require sign-in again if rollback changes session compatibility.
 
 ---
 
@@ -519,11 +521,7 @@ docker image inspect saferepo-worker:0.9.0 --format '{{.Config.User}}'
 ```
 
 ### Step 6: Scanner Image Preload
-Pre-cache the three pinned scanner images to the local Docker engine:
-```bash
-./scripts/preload-scanners.sh
-```
-*Confirm output reports: `SUMMARY: 3/3 PASSED | 0 FAILED`.*
+Build the packaged Semgrep image, pull the pinned Trivy and Gitleaks images, and provision the offline Trivy database using the approved worker project volume. Follow [Preparing Scanner Images and the Offline Database](#preparing-scanner-images-and-the-offline-database).
 
 ### Step 7: Production Stack Startup
 For an approved first startup with fresh embedded MongoDB storage, enable
@@ -544,7 +542,7 @@ Execute the automated smoke test suite to verify HTTP contracts, security header
 ```bash
 docker run --rm \
   --mount type=bind,src="$PWD/scripts/smoke-test.ts",dst=/app/scripts/smoke-test.ts,readonly \
-  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" -e SMOKE_SKIP_INFRA=1 \
+  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" \
   "$COMPOSE_PROJECT_NAME-tests" /app/node_modules/.bin/tsx /app/scripts/smoke-test.ts
 ```
 Use the test runner image from [the Docker test guide](TESTING.md). Check the actual HTTP result and confirm there are zero failures. Validate the Compose manifest separately.
@@ -590,20 +588,19 @@ Inspect the Compose health status for web and the selected database service.
 - `uptime`: Node.js process runtime in integer seconds (`Math.floor(process.uptime())`).
 
 ### 12.2 Automated HTTP Smoke Test Suite (`scripts/smoke-test.ts`)
-SafeRepo includes an automated HTTP smoke test suite that verifies live container contracts and infrastructure invariants.
+SafeRepo includes an automated HTTP smoke test suite that verifies live container contracts.
 
 **Execution Command:**
 ```bash
 docker run --rm \
   --mount type=bind,src="$PWD/scripts/smoke-test.ts",dst=/app/scripts/smoke-test.ts,readonly \
-  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" -e SMOKE_SKIP_INFRA=1 \
+  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" \
   "$COMPOSE_PROJECT_NAME-tests" /app/node_modules/.bin/tsx /app/scripts/smoke-test.ts
 ```
 
 **Configurable Options:**
-- `SMOKE_BASE_URL`: Base target URL to test (default: `http://localhost:3000`). For testing through Caddy ingress, set to `http://localhost` or `https://<YOUR_DOMAIN>`.
+- `SMOKE_BASE_URL`: Explicit HTTP(S) origin for the authorized target. For Caddy ingress, use its approved HTTPS hostname.
 - `SMOKE_TIMEOUT_MS`: Request timeout in milliseconds (default: `8000` ms). Employs `AbortController` to guarantee tests fail fast rather than hanging indefinitely.
-- `SMOKE_SKIP_INFRA`: Optional flag (`1` or `true`) to bypass local Compose manifest inspection when executing remotely.
 
 **Automated Validations Performed:**
 1. **Health Endpoint:** Validates 200 OK status, `application/json` content-type, full response schema conformance, and checks that zero database credentials or secrets leak in the payload.
@@ -620,14 +617,7 @@ docker run --rm \
    - Returns client error `404 Not Found`
    - Zero internal JavaScript runtime stack traces are exposed (`node_modules`, `webpack://`, etc.)
    - Zero database URIs (`mongodb://`) or secret tokens leak into error bodies
-5. **Infrastructure Invariants:** Inspects `docker-compose.prod.yml` to confirm:
-   - Only `caddy` publishes host ports (80 and 443)
-   - `web` port 3000 is internal-only (no host port publication)
-   - `mongo` port 27017 is internal-only (no host port publication)
-   - `docker-proxy` port 2375 is internal-only (no host port publication)
-   - `web` has zero Docker socket mounts
-   - `worker` has zero direct Docker socket mounts
-   - `docker-proxy` is the sole service mounting `/var/run/docker.sock` and is strictly `:ro`
+Run the resolved Compose model validator separately for the ingress, network, mount, and scanner configuration checks.
 
 ---
 
@@ -779,12 +769,12 @@ Before accepting user traffic on the beta host, complete this checklist:
 - [ ] **Environment Configured:** `/opt/saferepo/.env.production` present with permissions `0600`.
 - [ ] **Secrets Protected:** Zero real credentials committed to Git or embedded into Docker images.
 - [ ] **Compose Config Valid:** `docker compose config -q` passes without error or warnings.
-- [ ] **Pre-Flight Validation Passes:** `validate-production.ts` returns 49/49 PASSED.
-- [ ] **Scanner Images Preloaded:** Semgrep, Trivy, and Gitleaks pre-cached via script.
+- [ ] **Pre-Flight Validation Passes:** Resolved Compose topology assertions pass.
+- [ ] **Scanner Images Preloaded:** Semgrep, Trivy, and Gitleaks built or pulled from the approved references.
 - [ ] **Application Images Built:** `saferepo-web:0.9.0` and `saferepo-worker:0.9.0` built cleanly.
-- [ ] **Containers Healthy:** `docker compose ps` shows all 5 services healthy and running.
+- [ ] **Containers Healthy:** `docker compose ps` shows all services in the selected profile running and services with health checks healthy.
 - [ ] **Health Endpoint Passes:** `GET /api/health` returns `200 OK` with `"status": "ok"` and `"db": "connected"`.
-- [ ] **Smoke Test Suite Passes:** `smoke-test.ts` returns 23/23 PASSED.
+- [ ] **Smoke Test Suite Passes:** `smoke-test.ts` exits successfully with zero failed checks.
 - [ ] **Ports Verified:** Ports 3000, 2375, and 27017 verified unexposed to external traffic via port scan.
 - [ ] **Docker Socket Isolation Verified:** Web has 0 socket mounts; proxy is sole `:ro` socket mount.
 - [ ] **Logs Reviewed:** `docker compose logs` shows clean startup with zero error loops.
@@ -819,7 +809,7 @@ If a new deployment introduces unexpected regressions or operational failures, a
    Inspect the Compose health status for web and the selected database service.
    docker run --rm \
   --mount type=bind,src="$PWD/scripts/smoke-test.ts",dst=/app/scripts/smoke-test.ts,readonly \
-  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" -e SMOKE_SKIP_INFRA=1 \
+  -e SMOKE_BASE_URL="https://<YOUR_DOMAIN>" \
   "$COMPOSE_PROJECT_NAME-tests" /app/node_modules/.bin/tsx /app/scripts/smoke-test.ts
    ```
 
@@ -855,7 +845,7 @@ If a new deployment introduces unexpected regressions or operational failures, a
 
 | Dimension | Phase 09 Beta Architecture (Single-Host) | Phase 10+ GA Production Architecture (Multi-Host) |
 |---|---|---|
-| **Host Topology** | Single Ubuntu 24.04 VPS hosting all 5 Compose services | Decoupled: Managed Web Host + Dedicated Scan Worker Host |
+| **Host Topology** | Single Ubuntu 24.04 VPS hosting the selected Compose profile | Decoupled: Managed Web Host + Dedicated Scan Worker Host |
 | **Docker Socket Isolation** | Mediated via `tecnativa/docker-socket-proxy` | Dedicated Worker VM with native, isolated Docker daemon |
 | **Security Boundary** | Defense-in-depth (URL/method filtering only) | Physical/Hypervisor VM isolation boundary |
 | **Blast Radius** | Host-level defense-in-depth | Contained entirely within ephemeral Worker VM |

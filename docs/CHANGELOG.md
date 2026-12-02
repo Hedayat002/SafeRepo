@@ -1,5 +1,7 @@
 # Changelog — SafeRepo
 
+**Current checkpoint, 2026-12-02.** PR #1 was accepted and merged. Phase 10 Step 1 is complete. Step 2 host provisioning awaits approval. See the [post-merge readiness report](BETA/POST_MERGE_READINESS.md).
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/),

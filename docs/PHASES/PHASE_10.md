@@ -1,7 +1,7 @@
 # Phase 10 — 100-User Beta Testing & Operational Readiness Validation
 
 > **Phase Status:** In Progress (Step 1: Beta Documentation & Runbook Complete)
-> **Committed Baseline:** `4a74682c3e9998bf916c891b7a66394cbbf8b19b` (`fix: resolve phase 09 production e2e issues`)
+> **Accepted development baseline:** `4d39aac7f33e122239ebc52dbda394bf68d1846a` (merged security recovery)
 > **Previous Checkpoint:** Phase 09 Complete, Validated, and Pushed (`4a74682`)
 
 ---
@@ -36,7 +36,7 @@ The complete operational and test specification for Phase 10 is maintained acros
 ## 3. Implementation Sequence & Status
 
 - [x] **Step 1: Beta Documentation & Runbook** — Complete
-- [ ] **Step 2: Beta Environment Setup & Host Provisioning** — Pending
+- [ ] **Step 2: Beta Environment Setup & Host Provisioning** — [Readiness validation and checklist](../BETA/POST_MERGE_READINESS.md). Host provisioning awaits approval.
 - [ ] **Step 3: Cohort 1 Execution (Internal Canary — 1 to 5 users)** — Pending
 - [ ] **Step 4: Cohort 2 Execution (Small External Cohort — 10 to 25 users)** — Pending
 - [ ] **Step 5: Cohort 3 Execution (Expanded Cohort — 25 to 50 users)** — Pending

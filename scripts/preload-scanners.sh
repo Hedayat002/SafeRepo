@@ -4,7 +4,7 @@
 #
 # Preloads and verifies the pinned container images required by SafeRepo's
 # multi-scanner analysis pipeline:
-#   1. semgrep/semgrep:1.100.0 (SAST)
+#   1. saferepo-semgrep:1.100.0-rules1 (SAST)
 #   2. aquasec/trivy:0.59.1    (SCA / Vulnerabilities)
 #   3. zricethezav/gitleaks:v8.24.0 (Secret Detection)
 #
@@ -16,10 +16,11 @@
 # ==============================================================================
 
 set -euo pipefail
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 
 # Pinned scanner image registry references
 SCANNER_IMAGES=(
-  "semgrep/semgrep:1.100.0"
+  "saferepo-semgrep:1.100.0-rules1"
   "aquasec/trivy:0.59.1"
   "zricethezav/gitleaks:v8.24.0"
 )
@@ -51,8 +52,13 @@ for IMAGE in "${SCANNER_IMAGES[@]}"; do
   echo "────────────────────────────────────────────────────────────────"
   echo "Target Scanner: ${IMAGE}"
 
-  # Check if image already cached locally
-  if docker image inspect "${IMAGE}" >/dev/null 2>&1; then
+  if [[ "$IMAGE" == "saferepo-semgrep:1.100.0-rules1" ]]; then
+    if ! docker build --file "$ROOT_DIR/apps/web/Dockerfile.semgrep" --tag "$IMAGE" "$ROOT_DIR"; then
+      echo "  [FAIL] Failed to build ${IMAGE}" >&2
+      FAILED_COUNT=$((FAILED_COUNT + 1))
+      continue
+    fi
+  elif docker image inspect "${IMAGE}" >/dev/null 2>&1; then
     echo "  [INFO] Image already present in local Docker cache."
   else
     echo "  [PULL] Image not found locally. Pulling exact pinned tag..."
@@ -80,7 +86,7 @@ for IMAGE in "${SCANNER_IMAGES[@]}"; do
   IMAGE_SIZE_MB=$((IMAGE_SIZE / 1024 / 1024))
 
   # Verify image tag matching
-  TAG_MATCH=$(docker image inspect "${IMAGE}" --format '{{range .RepoTags}}{{println .}}{{end}}' | grep -F "${IMAGE}" || true)
+  TAG_MATCH=$(docker image inspect "${IMAGE}" --format '{{range .RepoTags}}{{println .}}{{end}}' | grep -Fx "${IMAGE}" || true)
 
   if [ -z "${TAG_MATCH}" ]; then
     echo "  [FAIL] RepoTags metadata does not contain exact reference: ${IMAGE}" >&2

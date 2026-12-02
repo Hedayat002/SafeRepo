@@ -1,6 +1,10 @@
 # Authoritative Phase Status
 
-## Security recovery checkpoint, 2026-12-02
+## Post-merge checkpoint, 2026-12-02
+
+PR #1 was accepted and merged at `4d39aac7f33e122239ebc52dbda394bf68d1846a`. The merged tree matches the last recovery commit `a49403f`. The main-branch Docker workflow passed all three jobs. Phase 10 Step 1 is complete. Step 2 is in readiness validation and requires separate approval before host provisioning. See the [post-merge report and readiness checklist](../docs/BETA/POST_MERGE_READINESS.md).
+
+## Historical security recovery checkpoint, 2026-12-02
 
 The recovery branch starts at `435528a` and retains the Phase 09 implementation and the Phase 10 planning commits. The Phase 09 WIP and HEAD values below are historical. The [security recovery tracker](../docs/SECURITY_RECOVERY.md) is the current record of implementation and verification. Phase 10 host provisioning and cohort execution remain behind their approval gate.
 
@@ -14,7 +18,7 @@ The recovery branch starts at `435528a` and retains the Phase 09 implementation 
 
 ---
 
-## 1. Authoritative Current Operation & Routing
+## 1. Historical Phase 09 operation and routing
 
 ```text
 CURRENT STATUS:  Phase 09 — COMPLETE — PENDING FINAL HUMAN REVIEW (Steps 1–9 Verified)

@@ -11,7 +11,7 @@ import { executeGitleaksScan } from './gitleaks';
 import { normalizeDependencyFindings, type NormalizedFindingInput } from './normalizer';
 import { ScannerTimeoutError } from './runner';
 import { cleanupWorkspace } from './workspace';
-import { checkAndHandleScanCancellation, transitionScanStatus } from './queue';
+import { checkAndHandleScanCancellation, transitionScanStatus, WorkerShutdownError } from './queue';
 import type {
   FindingScanner,
   ScanSummary,
@@ -195,6 +195,9 @@ export async function executeOrchestratedScan(
         });
         if (result.status === 'success') {
           osvFindings = result.findings;
+          if (ecosystem.osvCoverageGaps?.length) {
+            warnings.push('Warning: OSV coverage incomplete (one or more manifests did not provide supported exact versions)');
+          }
           return true;
         }
         recordWarning('osv', result.status, result.status === 'unavailable'
@@ -275,11 +278,12 @@ export async function executeOrchestratedScan(
     return { status, scanners, findingsCount: summary.total, summary, warnings,
       scannerErrors, error: error ?? undefined, durationMs };
   } catch (err) {
-    const leaseLost = err instanceof ScanLeaseLostError || workerSignal?.aborted;
-    const timedOut = !leaseLost && (err instanceof ScannerTimeoutError || timeoutSignal.aborted);
-    const error = leaseLost
-      ? 'Worker lease lost or scan cancelled'
-      : timedOut ? 'Scan timed out before completion' : stageError;
+    const shutdown = workerSignal?.reason instanceof WorkerShutdownError;
+    const leaseLost = !shutdown && (err instanceof ScanLeaseLostError || workerSignal?.aborted);
+    const timedOut = !leaseLost && !shutdown && (err instanceof ScannerTimeoutError || timeoutSignal.aborted);
+    const error = shutdown ? 'Scan worker shut down before completion'
+      : leaseLost ? 'Worker lease lost or scan cancelled'
+        : timedOut ? 'Scan timed out before completion' : stageError;
     const result = failed(error, timedOut ? 'timed_out' : 'failed');
 
     if (ownedJob && leaseLost) {

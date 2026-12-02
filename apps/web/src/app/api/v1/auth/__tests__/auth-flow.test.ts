@@ -98,5 +98,31 @@ describe('Auth API Routes', () => {
       expect(sessionInDb).toBeNull();
       expect(clearCookieSpy).toHaveBeenCalled();
     });
+
+    it('revokes a session encrypted by a retired key and clears its cookie', async () => {
+      const user = await User.create({ githubId: 'rotation-logout', username: 'rotation-logout' });
+      const session = await createTestSession({
+        sessionId: 'rotation-logout-fixture',
+        userId: user._id,
+        githubAccessToken: 'synthetic-logout-token',
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      vi.spyOn(sessionModule, 'getSessionIdFromCookies').mockResolvedValue(session.sessionId);
+      const clearCookieSpy = vi.spyOn(sessionModule, 'clearSessionCookie').mockResolvedValue(undefined);
+      vi.stubEnv('GITHUB_TOKEN_ACTIVE_KEY_ID', 'replacement');
+      vi.stubEnv('GITHUB_TOKEN_ENCRYPTION_KEYS', `replacement:${Buffer.alloc(32, 8).toString('base64')}`);
+      try {
+        expect(await sessionModule.getSession(session.sessionId)).toBeNull();
+        const response = await logoutHandler(new Request('http://localhost:3000/api/v1/auth/logout', {
+          method: 'POST',
+          headers: { origin: 'http://localhost:3000' },
+        }));
+        expect(response.status).toBe(200);
+        expect(await Session.exists({ _id: session._id })).toBeNull();
+        expect(clearCookieSpy).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

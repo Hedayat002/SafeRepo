@@ -11,6 +11,7 @@ import * as gitleaksModule from '../gitleaks';
 import * as ecosystemModule from '../ecosystem';
 import * as workspaceModule from '../workspace';
 import { ScannerTimeoutError } from '../runner';
+import { WorkerShutdownError } from '../queue';
 
 describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
   const userId = new mongoose.Types.ObjectId();
@@ -45,7 +46,8 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
       hasNode: true,
       hasPython: false,
       coordinates: [{ name: 'lodash', version: '4.17.20', ecosystem: 'npm', manifestPath: 'package-lock.json' }],
-      manifests: { node: ['package-lock.json'], python: [] },
+      manifests: { node: ['package-lock.json', 'unresolved/pnpm-lock.yaml'], python: [] },
+      osvCoverageGaps: ['unresolved/pnpm-lock.yaml'],
     });
 
     vi.spyOn(semgrepModule, 'executeSemgrepScan').mockResolvedValue({
@@ -160,6 +162,8 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
     expect(dbScan?.status).toBe('completed');
     expect(dbScan?.workerId).toBe('worker-full-test');
     expect(dbScan?.summary.total).toBe(3);
+    expect(dbScan?.error).toContain('OSV coverage incomplete');
+    expect(dbScan?.error).not.toContain('pnpm-lock.yaml');
 
     // Verify findings persisted in MongoDB
     const persistedFindings = await Finding.find({ scanId: scan._id });
@@ -227,7 +231,10 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
     expect(result.warnings).toHaveLength(1);
   });
 
-  it('transitions to timed_out and purges partial findings on scanner timeout', async () => {
+  it.each([
+    { label: 'scanner timeout', shutdown: false, status: 'timed_out', error: 'timed out' },
+    { label: 'worker shutdown', shutdown: true, status: 'failed', error: 'worker shut down' },
+  ])('finalizes the owning scan after $label', async ({ shutdown, status, error }) => {
     const scan = await Scan.create({
       userId,
       repositoryOwner: 'safe-org',
@@ -252,18 +259,20 @@ describe('Phase 06 — Unified Multi-Scanner Orchestrator', () => {
 
     const cleanSpy = vi.spyOn(workspaceModule, 'cleanupWorkspace').mockResolvedValue();
 
-    vi.spyOn(semgrepModule, 'executeSemgrepScan').mockRejectedValue(
-      new ScannerTimeoutError('Scanner execution timed out after 180s')
-    );
+    const controller = new AbortController();
+    vi.spyOn(semgrepModule, 'executeSemgrepScan').mockImplementation(async () => {
+      if (shutdown) controller.abort(new WorkerShutdownError());
+      throw new ScannerTimeoutError('Scanner execution stopped');
+    });
 
-    const result = await executeOrchestratedScan(scan._id.toString(), 'worker-timeout-test');
+    const result = await executeOrchestratedScan(scan._id.toString(), 'worker-timeout-test', undefined, controller.signal);
 
-    expect(result.status).toBe('timed_out');
-    expect(result.error).toContain('timed out');
+    expect(result.status).toBe(status);
+    expect(result.error).toContain(error);
     expect(cleanSpy).toHaveBeenCalled();
 
     const dbScan = await Scan.findById(scan._id);
-    expect(dbScan?.status).toBe('timed_out');
+    expect(dbScan?.status).toBe(status);
   });
 
   it('marks scan as failed when all scanners fail', async () => {

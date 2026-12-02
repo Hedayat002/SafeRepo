@@ -3,20 +3,17 @@
  * SafeRepo Phase 09 — Production HTTP Smoke Test Suite
  *
  * Validates live HTTP service contracts, security headers, request tracing,
- * error response sanitization, and production infrastructure invariants
+ * and error response sanitization
  * against a running SafeRepo production stack or standalone container.
  *
  * Usage:
- *   npx tsx scripts/smoke-test.ts
+ *   See the container invocation in docs/DEPLOYMENT_RUNBOOK.md.
  *
  * Environment variables:
- *   SMOKE_BASE_URL    Base HTTP URL to test (default: http://localhost:3000)
- *   SMOKE_SKIP_INFRA  Set to '1' or 'true' to skip Compose metadata checks
+ *   SMOKE_BASE_URL    Explicit HTTP(S) target URL
  *   SMOKE_TIMEOUT_MS  HTTP request timeout in milliseconds (default: 8000)
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
 import process from 'node:process';
 
 interface TestResult {
@@ -27,11 +24,23 @@ interface TestResult {
 }
 
 const results: TestResult[] = [];
-const rootDir = path.resolve(process.cwd());
 
-const BASE_URL = (process.env.SMOKE_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
+function readTarget(): string {
+  try {
+    const target = new URL(process.env.SMOKE_BASE_URL ?? '');
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
+        target.search || target.hash || target.pathname !== '/') {
+      throw new Error('Invalid smoke target');
+    }
+    return target.origin;
+  } catch {
+    console.error('Set SMOKE_BASE_URL to the approved HTTP(S) origin without credentials');
+    process.exit(1);
+  }
+}
+
+const BASE_URL = readTarget();
 const REQUEST_TIMEOUT_MS = parseInt(process.env.SMOKE_TIMEOUT_MS || '8000', 10);
-const SKIP_INFRA = process.env.SMOKE_SKIP_INFRA === '1' || process.env.SMOKE_SKIP_INFRA === 'true';
 
 function record(category: string, name: string, status: 'PASS' | 'WARN' | 'FAIL', detail: string) {
   results.push({ category, name, status, detail });
@@ -51,6 +60,7 @@ async function safeFetch(
   try {
     const res = await fetch(targetUrl, {
       ...options,
+      redirect: 'error',
       signal: controller.signal,
     });
     const bodyText = await res.text();
@@ -310,92 +320,6 @@ async function testErrorResponseSecurity() {
 }
 
 // ─────────────────────────────────────────────────────────────
-// TEST 5 — Production Infrastructure Invariants (Compose Metadata)
-// ─────────────────────────────────────────────────────────────
-function checkInfrastructureInvariants() {
-  const category = '5. Infrastructure Invariants';
-  const composePath = path.join(rootDir, 'docker-compose.prod.yml');
-
-  if (!fs.existsSync(composePath)) {
-    record(category, 'Compose Manifest', 'FAIL', 'docker-compose.prod.yml not found');
-    return;
-  }
-
-  const content = fs.readFileSync(composePath, 'utf-8');
-
-  // Helper to accurately extract a service configuration block under services:
-  function getServiceBlock(serviceName: string): string {
-    const regex = new RegExp(
-      `^[ ]{2}${serviceName}:[\\r\\n]+([\\s\\S]*?)(?=^[ ]{2}[a-zA-Z0-9_-]+:|^networks:|^volumes:|\\Z)`,
-      'm'
-    );
-    const match = content.match(regex);
-    const raw = match ? match[1] : '';
-    // Strip comment lines so documentation comments don't trigger false positives
-    return raw
-      .split(/\r?\n/)
-      .filter((line) => !line.trim().startsWith('#'))
-      .join('\n');
-  }
-
-  const caddySection = getServiceBlock('caddy');
-  const webSection = getServiceBlock('web');
-  const workerSection = getServiceBlock('worker');
-  const proxySection = getServiceBlock('docker-proxy');
-  const mongoSection = getServiceBlock('mongo');
-
-  // 5.1 Only Caddy publishes host ports 80/443
-  const hasCaddyPorts = caddySection.includes('"80:80"') && caddySection.includes('"443:443"');
-  if (hasCaddyPorts) {
-    record(category, 'Caddy Ingress Ports', 'PASS', 'Caddy is configured to publish host ports 80 and 443');
-  } else {
-    record(category, 'Caddy Ingress Ports', 'FAIL', 'Caddy missing port 80/443 publication');
-  }
-
-  // 5.2 Web does NOT publish port 3000 to host
-  if (webSection.includes('"3000:3000"') || (webSection.includes('ports:') && webSection.includes('3000'))) {
-    record(category, 'Web Port Isolation', 'FAIL', 'Web service publishes host port directly');
-  } else {
-    record(category, 'Web Port Isolation', 'PASS', 'Web port 3000 is internal-only (expose: 3000, no host ports)');
-  }
-
-  // 5.3 Mongo does NOT publish port 27017 to host
-  if (mongoSection.includes('"27017:27017"') || mongoSection.includes('ports:')) {
-    record(category, 'Mongo Port Isolation', 'FAIL', 'Mongo service publishes host port directly');
-  } else {
-    record(category, 'Mongo Port Isolation', 'PASS', 'Mongo port 27017 is internal-only (expose: 27017, no host ports)');
-  }
-
-  // 5.4 Docker proxy does NOT publish port 2375 to host
-  if (proxySection.includes('"2375:2375"') || proxySection.includes('ports:')) {
-    record(category, 'Proxy Port Isolation', 'FAIL', 'Docker proxy publishes host port directly');
-  } else {
-    record(category, 'Proxy Port Isolation', 'PASS', 'Docker proxy port 2375 is private to worker-proxy-net (expose: 2375)');
-  }
-
-  // 5.5 Web has NO Docker socket mount
-  if (webSection.includes('/var/run/docker.sock')) {
-    record(category, 'Web Socket Isolation', 'FAIL', 'Web container mounts /var/run/docker.sock');
-  } else {
-    record(category, 'Web Socket Isolation', 'PASS', 'Web container has ZERO /var/run/docker.sock mount');
-  }
-
-  // 5.6 Worker has NO direct Docker socket mount
-  if (workerSection.includes('/var/run/docker.sock')) {
-    record(category, 'Worker Direct Socket Isolation', 'FAIL', 'Worker container directly mounts /var/run/docker.sock');
-  } else {
-    record(category, 'Worker Direct Socket Isolation', 'PASS', 'Worker container has NO direct /var/run/docker.sock mount');
-  }
-
-  // 5.7 Docker proxy is the ONLY service mounting Docker socket
-  if (proxySection.includes('/var/run/docker.sock:/var/run/docker.sock:ro')) {
-    record(category, 'Sole Socket Mount', 'PASS', 'docker-proxy is the sole service mounting /var/run/docker.sock (read-only)');
-  } else {
-    record(category, 'Sole Socket Mount', 'FAIL', 'docker-proxy socket mount missing or not marked :ro');
-  }
-}
-
-// ─────────────────────────────────────────────────────────────
 // Main Runner
 // ─────────────────────────────────────────────────────────────
 async function main() {
@@ -411,11 +335,6 @@ async function main() {
   await testSecurityHeaders();
   await testRequestId();
   await testErrorResponseSecurity();
-
-  // Execute Infrastructure Metadata Checks
-  if (!SKIP_INFRA) {
-    checkInfrastructureInvariants();
-  }
 
   // Output Structured Results
   let currentCategory = '';

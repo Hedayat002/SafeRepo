@@ -1,11 +1,10 @@
 # SafeRepo Project AI Brain — Agent Entry Point & Routing Protocol
 
-**Current recovery routing, 2026-12-02.** Use the recovery entry in [phase_status.md](phase_status.md) and the [security recovery tracker](../docs/SECURITY_RECOVERY.md). The Phase 09 checkout metadata below is historical.
+## Post-merge checkpoint, 2026-12-02
 
-**Repository:** SafeRepo<br>
-**Current Baseline Commit (HEAD):** `9fb53b0e9f6f5dacfd86c98851157f7fe7e08c61`<br>
-**Current State:** Phase 09 (Production Deployment & Beta Infrastructure) — Uncommitted Work-In-Progress<br>
-**Status Authority:** [.ai/phase_status.md](file:///c:/Users/HP/Downloads/safe/Workspace/Projects/SafeRepo/.ai/phase_status.md)
+PR #1 was accepted and merged at `4d39aac7f33e122239ebc52dbda394bf68d1846a`. The merged tree matches the last recovery commit `a49403f`. The main-branch Docker workflow passed all three jobs. Phase 10 Step 1 is complete. Step 2 is in readiness validation and requires separate approval before host provisioning. See the [post-merge report and readiness checklist](../docs/BETA/POST_MERGE_READINESS.md).
+
+**Current routing.** Use [phase_status.md](phase_status.md) for the accepted baseline, current work and approval gate. Verify the actual branch and HEAD with Git.
 
 ---
 

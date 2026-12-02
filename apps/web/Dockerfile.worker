@@ -55,5 +55,5 @@ USER workeruser
 # Set working directory to web application workspace
 WORKDIR /app/apps/web
 
-# Execute the existing scan worker entrypoint via npm script
-CMD ["npm", "run", "worker"]
+# Run Node directly so the worker receives the container's shutdown signal.
+CMD ["node", "--import", "tsx", "src/lib/scanner/worker-entrypoint.ts"]

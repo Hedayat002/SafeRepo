@@ -1,5 +1,7 @@
 # SafeRepo security recovery
 
+**Current checkpoint, 2026-12-02.** PR #1 was accepted and merged. Phase 10 Step 1 is complete. Step 2 host provisioning awaits approval. See the [post-merge readiness report](BETA/POST_MERGE_READINESS.md).
+
 Recovery started on 2 December 2026 from [`435528a`](https://github.com/Hedayat002/SafeRepo/commit/435528a1c09c0ee082547c201f3546a5a2391723). The product roadmap and the recovery stages track separate work. Phase 10 has a beta plan and still requires its host-provisioning and cohort approvals.
 
 The Phase 09 entries in project memory describe an earlier checkout. Git records the Phase 09 deployment implementation (`f229b78`), its follow-up fixes (`4a74682`), and the Phase 10 planning documents (`cd94bf5`). Earlier verification is historical evidence. The referenced Workspace/AI-OS standards were unavailable in the mounted workspace.
