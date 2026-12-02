@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import {
   executeGitleaksScan,
   buildGitleaksCommandArgs,
@@ -32,9 +35,9 @@ describe('Gitleaks Secret Scanner Integration', () => {
   });
 
   describe('Output Parsing (parseGitleaksJsonOutput)', () => {
-    it('returns empty array when stdout is empty or whitespace', () => {
-      expect(parseGitleaksJsonOutput('')).toEqual([]);
-      expect(parseGitleaksJsonOutput('   \n  ')).toEqual([]);
+    it('accepts a null report for no leaks and rejects missing output', () => {
+      expect(parseGitleaksJsonOutput('null')).toEqual([]);
+      expect(() => parseGitleaksJsonOutput('')).toThrow('Invalid JSON structure');
     });
 
     it('parses valid JSON array of findings', () => {
@@ -134,7 +137,7 @@ describe('Gitleaks Secret Scanner Integration', () => {
       expect(result.durationMs).toBe(350);
     });
 
-    it('handles exit code 1 (findings detected) as success and normalizes findings with redaction', async () => {
+    it('handles exit code 42 (findings detected) as success and normalizes findings with redaction', async () => {
       const mockFindings = [
         {
           Description: 'AWS Access Key ID',
@@ -152,7 +155,7 @@ describe('Gitleaks Secret Scanner Integration', () => {
       vi.spyOn(runnerModule, 'runDockerScanner').mockResolvedValueOnce({
         stdout: JSON.stringify(mockFindings),
         stderr: '',
-        exitCode: 1, // Exit code 1 means leaks were found
+        exitCode: 42,
         durationMs: 800,
       });
 
@@ -203,6 +206,34 @@ describe('Gitleaks Secret Scanner Integration', () => {
       expect(result.error).not.toContain(fakeSecret);
     });
 
+    it('rejects operational exit 1 even when a partial report is present', async () => {
+      vi.spyOn(runnerModule, 'runDockerScanner').mockResolvedValueOnce({
+        stdout: '[]',
+        stderr: '',
+        exitCode: 1,
+        durationMs: 10,
+      });
+      const result = await executeGitleaksScan({
+        scanId: 'scan-partial', userId: 'user-1', workspacePath: '/tmp/workspace',
+      });
+      expect(result.status).toBe('failed');
+    });
+
+    it('reports scanner unavailability when the repository supplies its own scan policy', async () => {
+      const workspacePath = await fs.mkdtemp(path.join(os.tmpdir(), 'saferepo-gitleaks-'));
+      try {
+        await fs.writeFile(path.join(workspacePath, '.gitleaks.toml'), '[extend]\nuseDefault = true\n');
+        const spy = vi.spyOn(runnerModule, 'runDockerScanner');
+        const result = await executeGitleaksScan({
+          scanId: 'scan-policy', userId: 'user-1', workspacePath,
+        });
+        expect(result.status).toBe('unavailable');
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        await fs.rm(workspacePath, { recursive: true, force: true });
+      }
+    });
+
     it('handles ScannerTimeoutError cleanly', async () => {
       vi.spyOn(runnerModule, 'runDockerScanner').mockRejectedValueOnce(
         new ScannerTimeoutError('Scanner execution timed out after 180s')
@@ -236,11 +267,11 @@ describe('Gitleaks Secret Scanner Integration', () => {
       expect(result.error).toContain('Scanner output exceeded maximum allowed size');
     });
 
-    it('handles malformed JSON output on exit code 1 as failure', async () => {
+    it('handles malformed JSON output on exit code 42 as failure', async () => {
       vi.spyOn(runnerModule, 'runDockerScanner').mockResolvedValueOnce({
         stdout: 'not-valid-json',
         stderr: '',
-        exitCode: 1,
+        exitCode: 42,
         durationMs: 300,
       });
 

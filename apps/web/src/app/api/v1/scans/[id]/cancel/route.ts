@@ -9,6 +9,7 @@ import {
   NotFoundError,
   ConflictError,
 } from '@/lib/errors';
+import { requireAllowedOrigin } from '@/lib/request-security';
 
 /**
  * POST /api/v1/scans/:id/cancel
@@ -24,10 +25,11 @@ import {
  * - Returns 200 OK with the updated scan data.
  */
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ id: string }> }
 ): Promise<NextResponse> {
   try {
+    requireAllowedOrigin(request.headers);
     const { user } = await requireAuth();
     const params = await context.params;
 
@@ -40,50 +42,33 @@ export async function POST(
 
     await connectDB();
 
-    const scan = await Scan.findOne({ _id: id, userId: user._id });
+    const ownedScan = { _id: id, userId: user._id };
+    // These transitions are conditional on the persisted state. A worker may
+    // claim a queued scan or finish an active scan while cancellation arrives.
+    const updatedScan = await Scan.findOneAndUpdate(
+      { ...ownedScan, status: 'queued' },
+      {
+        $set: {
+          status: 'failed',
+          error: 'Cancelled by user',
+          completedAt: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    ) ?? await Scan.findOneAndUpdate(
+      { ...ownedScan, status: { $in: ['cloning', 'scanning', 'normalizing'] } },
+      { $set: { cancelRequested: true } },
+      { returnDocument: 'after' }
+    );
 
-    if (!scan) {
-      // 404 both if scan doesn't exist or belongs to another user (anti-enumeration)
-      throw new NotFoundError(`Scan ${id} not found`);
-    }
-
-    const terminalStatuses = ['completed', 'failed', 'timed_out'];
-    if (terminalStatuses.includes(scan.status)) {
+    if (!updatedScan) {
+      const scan = await Scan.findOne(ownedScan).select('status').lean();
+      if (!scan) {
+        throw new NotFoundError(`Scan ${id} not found`);
+      }
       throw new ConflictError(
         `Cannot cancel scan ${id} because it has already reached a terminal state (${scan.status})`
       );
-    }
-
-    let updatedScan;
-
-    if (scan.status === 'queued') {
-      // For queued scans, transition immediately to failed (cancelled)
-      updatedScan = await Scan.findOneAndUpdate(
-        { _id: id, userId: user._id, status: 'queued' },
-        {
-          $set: {
-            status: 'failed',
-            error: 'Cancelled by user',
-            completedAt: new Date(),
-          },
-        },
-        { returnDocument: 'after' }
-      );
-    } else {
-      // For active scans (cloning, scanning, normalizing), signal cancellation to worker
-      updatedScan = await Scan.findOneAndUpdate(
-        { _id: id, userId: user._id },
-        {
-          $set: {
-            cancelRequested: true,
-          },
-        },
-        { returnDocument: 'after' }
-      );
-    }
-
-    if (!updatedScan) {
-      throw new NotFoundError(`Scan ${id} not found`);
     }
 
     return NextResponse.json({

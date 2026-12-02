@@ -1,27 +1,39 @@
 # Standalone disposable test stack. Never combine with the production Compose file.
 services:
   test-mongo:
-    image: mongo:7.0.18-jammy
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile.test
+      target: test-mongo
     environment:
-      MONGO_INITDB_ROOT_USERNAME: saferepo-test
-      MONGO_INITDB_ROOT_PASSWORD: disposable-test-only
+      MONGO_INITDB_ROOT_USERNAME: test-bootstrap
+      MONGO_INITDB_ROOT_PASSWORD: disposable-bootstrap-only
+      SAFEREPO_TEST_PROJECT: ${COMPOSE_PROJECT_NAME:?Use a fresh saferepo-test project name}
     tmpfs:
       - /data/db
       - /data/configdb
     networks: [test-only]
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--username", "saferepo-test", "--password", "disposable-test-only", "--authenticationDatabase", "admin", "--eval", "db.adminCommand({ping: 1}).ok"]
+      test:
+        - CMD-SHELL
+        - >-
+          id=$${SAFEREPO_TEST_PROJECT#saferepo-test-};
+          mongosh --quiet --norc
+          "mongodb://saferepo-test:disposable-$$id@test-mongo:27017/saferepo_test_$$id?directConnection=true"
+          --eval 'if (db.runCommand({ping: 1}).ok !== 1) quit(1)'
       interval: 5s
       timeout: 5s
       retries: 30
   tests:
+    image: ${COMPOSE_PROJECT_NAME:?Use a fresh saferepo-test project name}-tests
     build:
       context: .
       dockerfile: apps/web/Dockerfile.test
+      target: test-runner
     environment:
       NODE_ENV: test
       SAFEREPO_TEST_CONTAINER: "1"
-      MONGOMS_RUNTIME_DOWNLOAD: "false"
+      SAFEREPO_TEST_PROJECT: ${COMPOSE_PROJECT_NAME:?Use a fresh saferepo-test project name}
     networks: [test-only]
     depends_on:
       test-mongo:

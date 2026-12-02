@@ -3,6 +3,7 @@ import { requireAuth } from '@/lib/auth';
 import { destroySession, getSessionIdFromCookies, clearSessionCookie } from '@/lib/session';
 import { formatErrorResponse } from '@/lib/errors';
 import { logger } from '@/lib/logger';
+import { requireAllowedOrigin } from '@/lib/request-security';
 
 /**
  * POST /api/v1/auth/logout
@@ -10,8 +11,9 @@ import { logger } from '@/lib/logger';
  * Destroys the server-side session and clears the session cookie.
  * Returns 401 if not authenticated.
  */
-export async function POST(): Promise<NextResponse> {
+export async function POST(request: Request): Promise<NextResponse> {
   try {
+    requireAllowedOrigin(request.headers);
     await requireAuth();
 
     const sessionId = await getSessionIdFromCookies();

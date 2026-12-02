@@ -7,6 +7,7 @@ import { createScanSchema, scansQuerySchema } from '@/lib/schemas';
 import { formatErrorResponse, ValidationError, NotFoundError } from '@/lib/errors';
 import { checkRateLimit, RATE_LIMITS, applyRateLimitHeaders } from '@/lib/rate-limit';
 import { env } from '@/lib/env';
+import { requireAllowedOrigin } from '@/lib/request-security';
 
 import { enqueueScanJob } from '@/lib/scanner/queue';
 
@@ -24,9 +25,9 @@ import { enqueueScanJob } from '@/lib/scanner/queue';
  */
 export async function POST(request: NextRequest): Promise<NextResponse> {
   try {
-    // Rate limit
-    const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? 'unknown';
-    const rateLimitResult = checkRateLimit(`scan:${ip}`, RATE_LIMITS.scans);
+    requireAllowedOrigin(request.headers);
+    const { user, githubAccessToken, sessionRecordId } = await requireAuth();
+    const rateLimitResult = checkRateLimit(`scan:${user._id.toString()}`, RATE_LIMITS.scans);
 
     if (!rateLimitResult.allowed) {
       const response = NextResponse.json(
@@ -36,9 +37,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       applyRateLimitHeaders(response.headers, rateLimitResult);
       return response;
     }
-
-    // Require authentication
-    const { user, githubAccessToken } = await requireAuth();
 
     // Parse and validate body
     const body = await request.json().catch(() => null);
@@ -78,6 +76,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       repositoryName,
       repositoryUrl: repoMeta.html_url,
       branch,
+      credentialSessionId: repoMeta.private ? sessionRecordId : undefined,
     });
 
     const response = NextResponse.json(

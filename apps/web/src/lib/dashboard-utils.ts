@@ -1,4 +1,4 @@
-import type { FindingSeverity, ScanStatus, ScanSummary } from '@/types';
+import type { FindingSeverity, ScanResponseData, ScanStatus, ScanSummary } from '@/types';
 
 /**
  * Severity levels in descending order of priority.
@@ -32,6 +32,17 @@ export const TERMINAL_STATUSES: readonly ScanStatus[] = [
   'failed',
   'timed_out',
 ] as const;
+
+export function hasIncompleteScanCoverage(
+  scan: Pick<ScanResponseData, 'status' | 'scanners' | 'error'>
+): boolean {
+  if (scan.status === 'failed' || scan.status === 'timed_out') return true;
+  if (scan.status !== 'completed') return false;
+  return Boolean(scan.error)
+    || !scan.scanners.includes('semgrep')
+    || !scan.scanners.includes('trivy')
+    || !scan.scanners.includes('gitleaks');
+}
 
 /**
  * Maps severity to hex color tokens according to Phase 07 specification.

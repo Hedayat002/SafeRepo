@@ -200,6 +200,23 @@ describe('Phase 06 — Queue, Worker & Reconciliation Sweeper', () => {
 
       expect(transitioned).toBeNull();
     });
+
+    it('rejects completion after cancellation has been requested', async () => {
+      const scan = await Scan.create({
+        userId,
+        repositoryOwner: 'safe-org',
+        repositoryName: 'cancel-before-completion',
+        repositoryUrl: 'https://github.com/safe-org/cancel-before-completion',
+        branch: 'main',
+        status: 'normalizing',
+        workerId: 'worker-cancel',
+        cancelRequested: true,
+      });
+
+      expect(await transitionScanStatus(scan.id, 'worker-cancel', 'normalizing', 'completed'))
+        .toBeNull();
+      expect((await Scan.findById(scan.id))?.cancelRequested).toBe(true);
+    });
   });
 
   describe('reconcileStaleScans (Reconciliation Sweeper)', () => {

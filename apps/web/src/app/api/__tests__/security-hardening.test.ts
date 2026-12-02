@@ -1,3 +1,4 @@
+import { createTestSession } from '@/test/session-fixture';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 import nextConfig from '../../../../next.config.mjs';
@@ -6,6 +7,8 @@ import { withRequestLogging, redactHeaders, SENSITIVE_HEADERS } from '@/lib/midd
 import { GET as getFindingsHandler } from '@/app/api/v1/scans/[id]/findings/route';
 import { DELETE as deleteScanHandler } from '@/app/api/v1/scans/[id]/route';
 import { POST as cancelScanHandler } from '@/app/api/v1/scans/[id]/cancel/route';
+import { POST as createScanHandler } from '@/app/api/v1/scans/route';
+import { POST as logoutHandler } from '@/app/api/v1/auth/logout/route';
 import { User, type IUser } from '@/models/user';
 import { Session, type ISession } from '@/models/session';
 import { Scan } from '@/models/scan';
@@ -25,7 +28,7 @@ describe('Phase 08 — Security Hardening Tests', () => {
     vi.restoreAllMocks();
 
     user1 = await User.create({ githubId: 'sec-user-1', username: 'secuser1' });
-    session1 = await Session.create({
+    session1 = await createTestSession({
       sessionId: 'sec-sess-1',
       userId: user1._id,
       githubAccessToken: 'token_user_1',
@@ -33,7 +36,7 @@ describe('Phase 08 — Security Hardening Tests', () => {
     });
 
     user2 = await User.create({ githubId: 'sec-user-2', username: 'secuser2' });
-    await Session.create({
+    await createTestSession({
       sessionId: 'sec-sess-2',
       userId: user2._id,
       githubAccessToken: 'token_user_2',
@@ -41,6 +44,30 @@ describe('Phase 08 — Security Hardening Tests', () => {
     });
 
     vi.spyOn(sessionModule, 'getSessionIdFromCookies').mockResolvedValue(session1.sessionId);
+  });
+
+  describe('Origin checks for cookie-authenticated mutations', () => {
+    it.each([undefined, 'null', 'http://other.localhost:3000'])(
+      'blocks Origin %s before reading a session',
+      async (origin) => {
+        const headers = origin === undefined ? new Headers() : new Headers({ origin });
+        const id = '507f1f77bcf86cd799439011';
+        const context = { params: Promise.resolve({ id }) };
+        const base = 'http://localhost:3000/api/v1';
+        const responses = await Promise.all([
+          createScanHandler(new NextRequest(`${base}/scans`, { method: 'POST', headers })),
+          deleteScanHandler(new NextRequest(`${base}/scans/${id}`, { method: 'DELETE', headers }), context),
+          cancelScanHandler(new NextRequest(`${base}/scans/${id}/cancel`, { method: 'POST', headers }), context),
+          logoutHandler(new NextRequest(`${base}/auth/logout`, { method: 'POST', headers })),
+        ]);
+
+        for (const response of responses) {
+          expect(response.status).toBe(403);
+          expect(await response.json()).toMatchObject({ error: { code: 'FORBIDDEN' } });
+        }
+        expect(sessionModule.getSessionIdFromCookies).not.toHaveBeenCalled();
+      }
+    );
   });
 
   // ─────────────────────────────────────────────────────────────
@@ -276,6 +303,7 @@ describe('Phase 08 — Security Hardening Tests', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${user2Scan._id}`, {
         method: 'DELETE',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await deleteScanHandler(request, {
         params: Promise.resolve({ id: user2Scan._id.toString() }),
@@ -299,6 +327,7 @@ describe('Phase 08 — Security Hardening Tests', () => {
 
       const request = new NextRequest(`http://localhost:3000/api/v1/scans/${user2Scan._id}/cancel`, {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
       });
       const response = await cancelScanHandler(request, {
         params: Promise.resolve({ id: user2Scan._id.toString() }),

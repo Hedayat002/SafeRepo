@@ -10,6 +10,7 @@ import type { ScanStatus, ScanSummary } from '@/types';
 
 export interface IScan extends Document {
   userId: mongoose.Types.ObjectId;
+  credentialSessionId?: mongoose.Types.ObjectId;
   repositoryOwner: string;
   repositoryName: string;
   repositoryUrl: string;
@@ -40,6 +41,11 @@ const scanSchema = new Schema<IScan>(
       required: true,
       ref: 'User',
       index: true,
+    },
+    credentialSessionId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Session',
+      select: false,
     },
     repositoryOwner: {
       type: String,

@@ -16,6 +16,7 @@ export interface FindingsExplorerProps {
   initialTotal: number;
   initialPage: number;
   initialPerPage: number;
+  incompleteCoverage?: boolean;
 }
 
 export function FindingsExplorer({
@@ -24,6 +25,7 @@ export function FindingsExplorer({
   initialTotal,
   initialPage,
   initialPerPage,
+  incompleteCoverage = false,
 }: FindingsExplorerProps) {
   const [findings, setFindings] = useState<FindingResponseData[]>(initialFindings);
   const [total, setTotal] = useState(initialTotal);
@@ -78,11 +80,12 @@ export function FindingsExplorer({
         }
 
         const json = await res.json();
+        if (controller.signal.aborted) return;
         setFindings(json.data ?? []);
         setTotal(json.meta?.total ?? 0);
         setPage(targetPage);
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') {
+        if (controller.signal.aborted) {
           return; // Ignore intentional aborts
         }
         setError(
@@ -91,7 +94,7 @@ export function FindingsExplorer({
             : 'An unexpected error occurred while loading findings.'
         );
       } finally {
-        setIsLoading(false);
+        if (abortControllerRef.current === controller) setIsLoading(false);
       }
     },
     [scanId, perPage]
@@ -197,6 +200,10 @@ export function FindingsExplorer({
                 type="no-filter-matches"
                 onReset={handleResetFilters}
               />
+            ) : incompleteCoverage ? (
+              <p className="text-center text-sm text-gray-500 dark:text-gray-400">
+                No findings are available for the checks that finished.
+              </p>
             ) : (
               <EmptyState type="no-findings" />
             )}

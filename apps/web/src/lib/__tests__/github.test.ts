@@ -51,7 +51,7 @@ describe('GitHub Helpers', () => {
 
       const token = await exchangeCodeForToken('test-code');
 
-      expect(token).toBe('ghu_mocked_token');
+      expect(token).toEqual({ accessToken: 'ghu_mocked_token' });
       expect(fetch).toHaveBeenCalledWith(
         'https://github.com/login/oauth/access_token',
         expect.objectContaining({
@@ -85,8 +85,22 @@ describe('GitHub Helpers', () => {
       });
 
       await expect(exchangeCodeForToken('expired-code')).rejects.toThrow(
-        'GitHub OAuth error: bad_verification_code'
+        'GitHub OAuth token response was invalid'
       );
+    });
+
+    it('returns the GitHub expiration without retaining refresh credentials', async () => {
+      const { exchangeCodeForToken } = await import('@/lib/github');
+      const start = Date.now();
+      global.fetch = vi.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'fixture-token', expires_in: 120, refresh_token: 'fixture-refresh' }),
+      });
+
+      const token = await exchangeCodeForToken('test-code');
+      expect(token).toEqual({ accessToken: 'fixture-token', expiresAt: expect.any(Date) });
+      expect(token.expiresAt!.getTime()).toBeGreaterThanOrEqual(start + 120_000);
+      expect(token.expiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 120_000);
     });
   });
 

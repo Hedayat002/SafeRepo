@@ -123,7 +123,7 @@ describe('GET /api/v1/scans/:id/findings', () => {
       status: 'completed',
     });
 
-    // Create 3 findings: 1 critical, 1 high, 1 medium
+    // Include a low finding so alphabetical ordering cannot satisfy this test.
     await Finding.create([
       {
         scanId: scan._id,
@@ -164,6 +164,15 @@ describe('GET /api/v1/scans/:id/findings', () => {
         vulnerabilityId: 'js.md5',
         fingerprint: 'fp-3',
       },
+      {
+        scanId: scan._id,
+        userId: user._id,
+        scanner: 'semgrep',
+        category: 'sast',
+        severity: 'low',
+        title: 'Low severity fixture',
+        fingerprint: 'fp-4',
+      },
     ]);
 
     const sessionId = await createSession(user._id.toString(), 'token123');
@@ -182,8 +191,9 @@ describe('GET /api/v1/scans/:id/findings', () => {
 
     expect(res1.status).toBe(200);
     const body1 = await res1.json();
-    expect(body1.data.length).toBe(3);
-    expect(body1.meta.total).toBe(3);
+    expect(body1.data.map((finding: { severity: string }) => finding.severity))
+      .toEqual(['critical', 'high', 'medium', 'low']);
+    expect(body1.meta.total).toBe(4);
     expect(body1.meta.page).toBe(1);
     expect(body1.meta.pages).toBe(1);
 
@@ -224,8 +234,9 @@ describe('GET /api/v1/scans/:id/findings', () => {
 
     expect(res3.status).toBe(200);
     const body3 = await res3.json();
-    expect(body3.data.length).toBe(2);
-    expect(body3.meta.total).toBe(3);
+    expect(body3.data.map((finding: { severity: string }) => finding.severity))
+      .toEqual(['critical', 'high']);
+    expect(body3.meta.total).toBe(4);
     expect(body3.meta.pages).toBe(2);
   });
 

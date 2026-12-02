@@ -1,4 +1,5 @@
 import path from 'path';
+import { z } from 'zod';
 import { runDockerScanner } from './runner';
 import { normalizeSemgrepOutput, type NormalizationResult } from './normalizer';
 import { logger } from '@/lib/logger';
@@ -10,8 +11,27 @@ export interface ExecuteSemgrepScanOptions {
   workspacePath: string;
   rulesPath?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   memoryLimit?: string;
 }
+
+const positionSchema = z.object({ line: z.number().int(), col: z.number().int(), offset: z.number().int() });
+const reportSchema = z.object({
+  results: z.array(z.object({
+    check_id: z.string().min(1),
+    path: z.string().min(1),
+    start: positionSchema,
+    end: positionSchema,
+    extra: z.object({
+      message: z.string(),
+      severity: z.string(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+      lines: z.string().optional(),
+      fix: z.string().optional(),
+    }),
+  })),
+  errors: z.array(z.unknown()).optional(),
+});
 
 export interface ExecuteSemgrepScanResult {
   normalization: NormalizationResult;
@@ -38,7 +58,8 @@ export async function executeSemgrepScan(
     scanId,
     userId,
     workspacePath,
-    rulesPath = getDefaultRulesPath(),
+    rulesPath = env.SCAN_WORKSPACE_VOLUME ? undefined : getDefaultRulesPath(),
+    signal,
     timeoutMs = env.SEMGREP_TIMEOUT_MS,
     memoryLimit = env.SEMGREP_MEMORY_LIMIT,
   } = options;
@@ -52,6 +73,8 @@ export async function executeSemgrepScan(
     '--json',
     '--config', '/rules',
     '--no-git-ignore',
+    '--disable-nosem',
+    '--strict',
     '--disable-version-check',
     '--metrics=off',
     '/src',
@@ -64,23 +87,29 @@ export async function executeSemgrepScan(
     rulesPath,
     commandArgs,
     timeoutMs,
+    signal,
     memoryLimit,
   });
 
-  const { stdout, stderr, exitCode, durationMs } = runnerResult;
+  const { stdout, exitCode, durationMs } = runnerResult;
 
-  // Semgrep exits with 0 (no findings or clean) or 1 (findings detected)
-  // Non-zero exit code >= 2 indicates a fatal syntax / configuration error
-  if (exitCode > 1 && !stdout.trim().startsWith('{')) {
-    logger.error(
-      { scanId, exitCode, stderr },
-      'Semgrep scanner failed with non-zero exit code'
-    );
-    throw new Error(`Semgrep execution failed (exit code ${exitCode}): ${stderr || 'Unknown error'}`);
+  if (exitCode !== 0 && exitCode !== 1) {
+    logger.error({ scanId, exitCode }, 'Semgrep scanner failed');
+    throw new Error(`Semgrep execution failed (exit code ${exitCode})`);
   }
 
-  // Parse and normalize JSON output
-  const normalization = normalizeSemgrepOutput(scanId, userId, stdout);
+  let payload: unknown;
+  try {
+    payload = JSON.parse(stdout);
+  } catch {
+    throw new Error('Failed to parse Semgrep JSON output');
+  }
+  const report = reportSchema.safeParse(payload);
+  if (!report.success || report.data.errors?.length || (exitCode === 1 && report.data.results.length === 0)) {
+    throw new Error('Semgrep returned an incomplete or invalid report');
+  }
+
+  const normalization = normalizeSemgrepOutput(scanId, userId, { results: report.data.results });
 
   logger.info(
     {

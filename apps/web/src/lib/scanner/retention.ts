@@ -22,8 +22,9 @@ const TERMINAL_STATUSES = ['completed', 'failed', 'timed_out'] as const;
  * Terminal scans (completed, failed, timed_out) older than `retentionDays` are deleted along
  * with their associated findings.
  *
- * Scans exceeding `maxScansPerUser` per user are pruned starting with the oldest terminal scans.
- * In-progress scans (queued, cloning, scanning, normalizing) are NEVER pruned.
+ * The periodic per-user cap counts every scan, including active scans. Only
+ * terminal scans are pruned, so active scans may leave a user over the cap.
+ * This cleanup policy does not limit admission to the queue.
  */
 export async function cleanupExpiredScans(
   options: RetentionCleanupOptions = {}
@@ -85,7 +86,7 @@ export async function cleanupExpiredScans(
       userId,
       status: { $in: TERMINAL_STATUSES },
     })
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: 1, _id: 1 })
       .limit(excessCount)
       .select('_id')
       .lean();

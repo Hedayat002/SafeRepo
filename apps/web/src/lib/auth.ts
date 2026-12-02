@@ -16,6 +16,7 @@ import { logger } from '@/lib/logger';
 
 export interface AuthContext {
   user: IUser;
+  sessionRecordId: string;
   githubAccessToken: string;
 }
 
@@ -44,6 +45,7 @@ export async function requireAuth(): Promise<AuthContext> {
 
   return {
     user,
+    sessionRecordId: session.sessionRecordId,
     githubAccessToken: session.githubAccessToken,
   };
 }

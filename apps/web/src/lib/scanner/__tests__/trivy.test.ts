@@ -13,16 +13,27 @@ import {
 } from '../trivy';
 import * as runnerModule from '../runner';
 import { buildStage1DockerArgs, ScannerTimeoutError, OutputSizeExceededError } from '../runner';
+import {
+  cleanupWorkspace,
+  createWorkspace,
+  getTrivyCachePath,
+  getTrivyScannerIdentity,
+  TRIVY_CACHE_FILE_LIMIT,
+  TRIVY_CACHE_MOUNT,
+} from '../workspace';
 
 describe('Trivy Stage 1 Scanner Integration', () => {
   let tempDbDir: string;
+  let workspacePath: string;
 
   beforeEach(async () => {
     vi.restoreAllMocks();
     tempDbDir = await fs.mkdtemp(path.join(os.tmpdir(), 'saferepo-trivy-db-'));
+    workspacePath = await createWorkspace('trivy-test');
   });
 
   afterEach(async () => {
+    await cleanupWorkspace(workspacePath);
     try {
       await fs.rm(tempDbDir, { recursive: true, force: true });
     } catch {
@@ -37,7 +48,11 @@ describe('Trivy Stage 1 Scanner Integration', () => {
     await fs.writeFile(path.join(dir, 'trivy.db'), 'binary bbolt database content');
     await fs.writeFile(
       path.join(dir, 'metadata.json'),
-      JSON.stringify({ Version: 2, NextUpdate: '2026-10-01T00:00:00Z', DownloadedAt: '2026-09-01T00:00:00Z' })
+      JSON.stringify({
+        Version: 2,
+        UpdatedAt: new Date(Date.now() - 60_000).toISOString(),
+        NextUpdate: new Date(Date.now() + 60_000).toISOString(),
+      })
     );
   }
 
@@ -119,6 +134,19 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       expect(result.reason).toBeUndefined();
     });
 
+    it('rejects a stale offline database before Docker starts', async () => {
+      await createValidTrivyDb(tempDbDir);
+      await fs.writeFile(path.join(tempDbDir, 'metadata.json'), JSON.stringify({
+        Version: 2,
+        UpdatedAt: new Date(Date.now() - 72 * 60 * 60_000).toISOString(),
+        NextUpdate: new Date(Date.now() - 60_000).toISOString(),
+      }));
+      expect(await validateTrivyDb(tempDbDir)).toEqual({
+        valid: false,
+        reason: 'Trivy offline vulnerability database is stale or has invalid timestamps',
+      });
+    });
+
     it('returns valid: false when directory is unreadable', async () => {
       vi.spyOn(fs, 'access').mockRejectedValueOnce(new Error('EACCES: permission denied'));
       await createValidTrivyDb(tempDbDir);
@@ -129,102 +157,40 @@ describe('Trivy Stage 1 Scanner Integration', () => {
   });
 
   describe('Stage 1 Hardened Docker CLI Construction for Trivy', () => {
-    it('constructs hardened Docker CLI arguments matching all security invariants', () => {
-      const workspacePath = path.resolve('/tmp/workspace');
-      const dbPath = path.resolve('/tmp/trivy-db');
-
+    it('mounts only the repository read-only and a dedicated bounded database cache', () => {
+      const workspaceVolume = 'scanner_workspaces';
+      const { uid, gid } = getTrivyScannerIdentity();
       const args = buildStage1DockerArgs({
         containerName: 'saferepo-scan-123-trivy',
         workspacePath,
+        workspaceVolume,
         image: 'aquasec/trivy:0.59.1',
-        memoryLimit: '512m',
-        commandArgs: [
-          'fs',
-          '--format', 'json',
-          '--offline-scan',
-          '--skip-db-update',
-          '--cache-dir', '/home/scanner/.cache/trivy',
-          '--scanners', 'vuln',
-          '/src',
-        ],
-        homeTmpfs: '/home/scanner:rw,noexec,nosuid,size=128m,uid=1000,gid=1000',
-        extraEnv: {
-          HOME: '/home/scanner',
-          TRIVY_CACHE_DIR: '/home/scanner/.cache/trivy',
-        },
-        extraMounts: [
-          {
-            source: dbPath,
-            target: '/home/scanner/.cache/trivy/db',
-            readonly: true,
-          },
-        ],
+        memoryLimit: '1024m',
+        commandArgs: ['fs', '--offline-scan', '--skip-db-update', '/src'],
+        trivyCache: true,
       });
 
-      // Ephemeral & name
-      expect(args).toContain('run');
-      expect(args).toContain('--rm');
-      expect(args).toContain('--name');
-      expect(args).toContain('saferepo-scan-123-trivy');
-
-      // Network & filesystem
-      expect(args).toContain('--network=none');
-      expect(args).toContain('--read-only');
-
-      // Non-root tmpfs & cache
-      expect(args).toContain('--tmpfs');
-      expect(args).toContain('/tmp:rw,noexec,nosuid,size=64m');
-      expect(args).toContain('/home/scanner:rw,noexec,nosuid,size=128m,uid=1000,gid=1000');
-
-      // Security flags
-      expect(args).toContain('--security-opt=no-new-privileges');
-      expect(args).toContain('--cap-drop=ALL');
-      expect(args).toContain('--user');
-      expect(args).toContain('1000:1000');
-
-      // Resource limits
-      expect(args).toContain('--cpus=1');
-      expect(args).toContain('--memory');
-      expect(args).toContain('512m');
-      expect(args).toContain('--pids-limit=256');
-
-      // Environment variables
-      expect(args).toContain('-e');
-      expect(args).toContain('HOME=/home/scanner');
-      expect(args).toContain('TRIVY_CACHE_DIR=/home/scanner/.cache/trivy');
-
-      // Mounts
-      expect(args).toContain('-v');
-      expect(args).toContain(`${workspacePath}:/src:ro`);
-      expect(args).toContain(`${dbPath}:/home/scanner/.cache/trivy/db:ro`);
-
-      // Working dir & Image
-      expect(args).toContain('-w');
-      expect(args).toContain('/src');
-      expect(args).toContain('aquasec/trivy:0.59.1');
-
-      // Command
-      expect(args).toContain('fs');
-      expect(args).toContain('--format');
-      expect(args).toContain('json');
-      expect(args).toContain('--offline-scan');
-      expect(args).toContain('--skip-db-update');
-      expect(args).toContain('--cache-dir');
-      expect(args).toContain('/home/scanner/.cache/trivy');
-      expect(args).toContain('--scanners');
-      expect(args).toContain('vuln');
+      expect(args).toEqual(expect.arrayContaining([
+        '--rm', '--network=none', '--read-only', '--cap-drop=ALL',
+        '--security-opt=no-new-privileges', `${uid}:${gid}`, '1024m', '--pids-limit=256',
+        `type=volume,src=${workspaceVolume},dst=/src,volume-subpath=${path.basename(workspacePath)},volume-nocopy,readonly`,
+        `type=volume,src=${workspaceVolume},dst=${TRIVY_CACHE_MOUNT},volume-subpath=${path.basename(getTrivyCachePath(workspacePath))},volume-nocopy`,
+        `fsize=${TRIVY_CACHE_FILE_LIMIT}:${TRIVY_CACHE_FILE_LIMIT}`,
+      ]));
+      expect(args.join(' ')).not.toContain(tempDbDir);
+      expect(uid).not.toBe(process.getuid?.());
     });
 
     it('preserves Semgrep compatibility when homeTmpfs and extraMounts are omitted', () => {
       const args = buildStage1DockerArgs({
         containerName: 'saferepo-scan-semgrep',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         image: 'semgrep/semgrep:1.100.0',
         memoryLimit: '512m',
         commandArgs: ['semgrep', 'scan'],
       });
 
-      expect(args).toContain('/home/semgrep:rw,noexec,nosuid,size=32m');
+      expect(args).toContain('/home/semgrep:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000');
       expect(args).toContain('XDG_CACHE_HOME=/tmp/cache');
       expect(args).toContain('SEMGREP_SETTINGS_FILE=/tmp/settings.yaml');
     });
@@ -237,7 +203,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-unavail',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: path.join(tempDbDir, 'missing-db'),
       });
 
@@ -287,7 +253,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-success',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: tempDbDir,
       });
 
@@ -323,7 +289,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-fail-code',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: tempDbDir,
       });
 
@@ -331,7 +297,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       if (result.status === 'failed') {
         expect(result.scanner).toBe('trivy');
         expect(result.error).toContain('Trivy exited with non-zero exit code 2');
-        expect(result.error).toContain('Fatal: DB corrupted');
+        expect(result.error).not.toContain('Fatal: DB corrupted');
       }
     });
 
@@ -345,7 +311,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-timeout',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: tempDbDir,
         timeoutMs: 180_000,
       });
@@ -367,7 +333,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-size-exceeded',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: tempDbDir,
       });
 
@@ -388,14 +354,14 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-spawn-fail',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: tempDbDir,
       });
 
       expect(result.status).toBe('failed');
       if (result.status === 'failed') {
         expect(result.scanner).toBe('trivy');
-        expect(result.error).toContain('docker: daemon is not running');
+        expect(result.error).toBe('Trivy scanner failed to execute or returned an invalid report');
       }
     });
 
@@ -412,14 +378,14 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       const result = await executeTrivyScan({
         scanId: 'scan-test-bad-json',
         userId: 'user-123',
-        workspacePath: '/tmp/workspace',
+        workspacePath,
         trivyDbPath: tempDbDir,
       });
 
       expect(result.status).toBe('failed');
       if (result.status === 'failed') {
         expect(result.scanner).toBe('trivy');
-        expect(result.error).toContain('Failed to parse Trivy output: Invalid JSON');
+        expect(result.error).toBe('Trivy scanner failed to execute or returned an invalid report');
       }
     });
   });
@@ -494,7 +460,7 @@ describe('Trivy Stage 1 Scanner Integration', () => {
     });
 
     describe('parseTrivyJsonOutput', () => {
-      it('parses valid results and strictly skips results with rejected target paths', () => {
+      it('parses valid results', () => {
         const output = JSON.stringify({
           SchemaVersion: 2,
           Results: [
@@ -509,30 +475,6 @@ describe('Trivy Stage 1 Scanner Integration', () => {
                   Severity: 'CRITICAL',
                   Title: 'SSRF in axios',
                   Aliases: ['CVE-2020-28168'],
-                },
-              ],
-            },
-            {
-              // Security test: Traversal target MUST be completely rejected and produce 0 findings
-              Target: '../../etc/passwd',
-              Vulnerabilities: [
-                {
-                  VulnerabilityID: 'CVE-2020-0001',
-                  PkgName: 'injected-evil',
-                  InstalledVersion: '1.0.0',
-                  Severity: 'HIGH',
-                },
-              ],
-            },
-            {
-              // Security test: Absolute external path MUST be completely rejected and produce 0 findings
-              Target: '/etc/shadow',
-              Vulnerabilities: [
-                {
-                  VulnerabilityID: 'CVE-2020-0002',
-                  PkgName: 'shadow-evil',
-                  InstalledVersion: '1.0.0',
-                  Severity: 'CRITICAL',
                 },
               ],
             },
@@ -569,15 +511,17 @@ describe('Trivy Stage 1 Scanner Integration', () => {
         expect(findings[1]!.fixedVersion).toBeUndefined();
         expect(findings[1]!.remediation).toBe('No fixed version available for CVE-2023-9999');
 
-        // Ensure no evil finding with ../../etc/passwd or /etc/shadow exists
-        const packages = findings.map((f) => f.package);
-        expect(packages).not.toContain('injected-evil');
-        expect(packages).not.toContain('shadow-evil');
       });
 
-      it('returns empty array when Results is empty or absent', () => {
-        expect(parseTrivyJsonOutput('{"Results": []}', '/workspace')).toEqual([]);
-        expect(parseTrivyJsonOutput('{}', '/workspace')).toEqual([]);
+      it.each(['../../outside.txt', '/outside.txt'])('rejects a report with out-of-workspace target %s', (Target) => {
+        const report = JSON.stringify({ SchemaVersion: 2, Results: [{ Target }] });
+        expect(() => parseTrivyJsonOutput(report, '/workspace')).toThrow('target outside the workspace');
+      });
+
+      it('accepts a versioned report with omitted results and rejects missing report schema', () => {
+        expect(parseTrivyJsonOutput('{"SchemaVersion":2,"Results":[]}', '/workspace')).toEqual([]);
+        expect(parseTrivyJsonOutput('{"SchemaVersion":2}', '/workspace')).toEqual([]);
+        expect(() => parseTrivyJsonOutput('{}', '/workspace')).toThrow('invalid scan report');
       });
     });
 
@@ -585,52 +529,58 @@ describe('Trivy Stage 1 Scanner Integration', () => {
       it('invokes runDockerScanner with exact non-root and Stage 1 parameters', async () => {
         await createValidTrivyDb(tempDbDir);
 
-        const spy = vi.spyOn(runnerModule, 'runDockerScanner').mockResolvedValueOnce({
-          stdout: '{"Results": []}',
-          stderr: '',
-          exitCode: 0,
-          durationMs: 500,
+        const snapshotPath = getTrivyCachePath(workspacePath);
+        const spy = vi.spyOn(runnerModule, 'runDockerScanner').mockImplementationOnce(async () => {
+          const database = path.join(snapshotPath, 'db', 'trivy.db');
+          const metadata = path.join(snapshotPath, 'db', 'metadata.json');
+          expect(await fs.readFile(database, 'utf-8')).toBe('binary bbolt database content');
+          expect((await fs.stat(database)).mode & 0o777).toBe(0o660);
+          expect((await fs.stat(metadata)).mode & 0o777).toBe(0o444);
+          expect((await fs.stat(path.dirname(database))).mode & 0o022).toBe(0);
+          return {
+            stdout: '{"SchemaVersion":2,"Results":[]}',
+            stderr: '',
+            exitCode: 0,
+            durationMs: 500,
+          };
         });
 
-        await executeTrivyScan({
+        const result = await executeTrivyScan({
           scanId: 'scan-exact-opts',
           userId: 'user-exact',
-          workspacePath: '/tmp/workspace',
+          workspacePath,
           trivyDbPath: tempDbDir,
           image: 'aquasec/trivy:0.59.1',
           timeoutMs: 180_000,
           memoryLimit: '512m',
         });
 
+        expect(result.status).toBe('success');
+        await expect(fs.access(snapshotPath)).rejects.toThrow();
+        expect(await fs.readFile(path.join(tempDbDir, 'trivy.db'), 'utf-8')).toBe('binary bbolt database content');
+
         expect(spy).toHaveBeenCalledWith(
           expect.objectContaining({
             scanId: 'scan-exact-opts',
             scannerName: 'trivy',
-            workspacePath: '/tmp/workspace',
+            workspacePath,
             image: 'aquasec/trivy:0.59.1',
             timeoutMs: 180_000,
             memoryLimit: '512m',
-            homeTmpfs: '/home/scanner:rw,noexec,nosuid,size=128m,uid=1000,gid=1000',
+            homeTmpfs: expect.stringContaining('/home/scanner:rw,noexec,nosuid,nodev,size=32m'),
             extraEnv: {
               HOME: '/home/scanner',
-              TRIVY_CACHE_DIR: '/home/scanner/.cache/trivy',
+              TRIVY_CACHE_DIR: TRIVY_CACHE_MOUNT,
             },
-            extraMounts: [
-              {
-                source: path.resolve(tempDbDir),
-                target: '/home/scanner/.cache/trivy/db',
-                readonly: true,
-              },
-            ],
-            commandArgs: [
-              'fs',
-              '--format', 'json',
+            entrypoint: '/bin/sh',
+            trivyCache: true,
+            commandArgs: expect.arrayContaining([
+              '--cache-backend', 'memory',
               '--offline-scan',
               '--skip-db-update',
-              '--cache-dir', '/home/scanner/.cache/trivy',
-              '--scanners', 'vuln',
+              '--skip-java-db-update',
               '/src',
-            ],
+            ]),
           })
         );
       });

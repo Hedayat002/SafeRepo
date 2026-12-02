@@ -1,12 +1,18 @@
-FROM node:24.19.0-alpine
+FROM node:24.19.0-bookworm AS test-runner
 WORKDIR /app
-RUN apk add --no-cache libc6-compat git
-ENV MONGOMS_DISABLE_POSTINSTALL=1 MONGOMS_RUNTIME_DOWNLOAD=false NEXT_TELEMETRY_DISABLED=1
+ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
 COPY apps/web/package.json ./apps/web/
-RUN npm ci
-COPY apps/web ./apps/web
-RUN chown -R node:node /app
+RUN --mount=type=secret,id=saferepo_build_ca \
+    if [ -r /run/secrets/saferepo_build_ca ]; then \
+      export NODE_EXTRA_CA_CERTS=/run/secrets/saferepo_build_ca; \
+    fi; \
+    npm ci
+COPY --chown=node:node apps/web ./apps/web
+RUN chown node:node /app/package.json /app/package-lock.json /app/apps/web
 USER node
 WORKDIR /app/apps/web
 CMD ["npm", "run", "test:coverage"]
+
+FROM mongo:7.0.18-jammy AS test-mongo
+COPY --chmod=0444 apps/web/src/test/init-test-mongo.js /docker-entrypoint-initdb.d/01-test-user.js

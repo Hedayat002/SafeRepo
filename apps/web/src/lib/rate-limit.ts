@@ -1,5 +1,5 @@
 /**
- * In-memory sliding window rate limiter.
+ * In-memory fixed window rate limiter.
  *
  * WARNING: MVP LIMITATION
  * This in-memory rate limiter works for a single-instance local development
@@ -101,11 +101,11 @@ export function checkRateLimit(
 
 /** Rate limit configs for different endpoint types */
 export const RATE_LIMITS = {
-  /** Auth endpoints: 100 requests / 15 minutes per IP */
+  /** OAuth initiation: 100 requests / 15 minutes per trusted ingress IP */
   auth: { maxRequests: 100, windowMs: 15 * 60 * 1000 } satisfies RateLimitConfig,
-  /** Authenticated API routes: 1000 requests / 15 minutes per IP */
+  /** Authenticated repository API routes: 1000 requests / 15 minutes per user */
   api: { maxRequests: 1000, windowMs: 15 * 60 * 1000 } satisfies RateLimitConfig,
-  /** Scan creation: 10 requests / 1 minute per IP/user */
+  /** Scan creation: 10 requests / 1 minute per user */
   scans: { maxRequests: 10, windowMs: 60 * 1000 } satisfies RateLimitConfig,
 } as const;
 

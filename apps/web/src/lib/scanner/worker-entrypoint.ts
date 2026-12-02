@@ -2,6 +2,8 @@ import { connectDB } from '@/lib/db';
 import { logger } from '@/lib/logger';
 import { createScanWorker } from './queue';
 import { executeOrchestratedScan } from './orchestrator';
+import { getGitHubTokenForSessionRecord } from '@/lib/session';
+import { assertGitHubTokenEncryptionConfigured } from '@/lib/github-token-encryption';
 
 /**
  * SafeRepo Trusted Scan Worker Entrypoint.
@@ -16,6 +18,13 @@ import { executeOrchestratedScan } from './orchestrator';
 async function main(): Promise<void> {
   logger.info('Initializing SafeRepo Trusted Scan Worker...');
 
+  try {
+    assertGitHubTokenEncryptionConfigured();
+  } catch {
+    logger.error('GitHub token encryption keyring is missing or invalid');
+    process.exit(1);
+  }
+
   // 1. Connect to MongoDB
   try {
     await connectDB();
@@ -26,9 +35,21 @@ async function main(): Promise<void> {
   }
 
   // 2. Instantiate worker with orchestrator execution handler
-  const worker = createScanWorker(async (scan, workerId) => {
+  const worker = createScanWorker(async (scan, workerId, signal) => {
     logger.info({ scanId: scan._id.toString(), workerId }, 'Dispatching scan to orchestrator');
-    await executeOrchestratedScan(scan._id.toString(), workerId);
+    await executeOrchestratedScan(scan._id.toString(), workerId, async () => {
+      // Public and legacy jobs may only clone anonymously.
+      if (!scan.credentialSessionId) return '';
+
+      const token = await getGitHubTokenForSessionRecord(
+        scan.credentialSessionId.toString(),
+        scan.userId.toString()
+      );
+      if (!token) {
+        throw new Error('GitHub authorization expired or was revoked. Sign in again and submit a new scan.');
+      }
+      return token;
+    }, signal);
   });
 
   // 3. Register graceful shutdown handlers

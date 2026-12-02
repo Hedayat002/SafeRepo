@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import path from 'path';
+import { getWorkspaceBaseDir } from '../workspace';
 
 vi.mock('child_process', () => ({
   spawn: vi.fn(),
@@ -69,8 +70,8 @@ describe('Scanner Runner (Docker Stage 1 Isolation)', () => {
     expect(args).toContain('--network=none');
     expect(args).toContain('--read-only');
     expect(args).toContain('--tmpfs');
-    expect(args).toContain('/tmp:rw,noexec,nosuid,size=64m');
-    expect(args).toContain('/home/semgrep:rw,noexec,nosuid,size=32m');
+    expect(args).toContain('/tmp:rw,noexec,nosuid,nodev,size=64m');
+    expect(args).toContain('/home/semgrep:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000');
     expect(args).toContain('--security-opt=no-new-privileges');
     expect(args).toContain('--cap-drop=ALL');
     expect(args).toContain('--user');
@@ -81,9 +82,9 @@ describe('Scanner Runner (Docker Stage 1 Isolation)', () => {
     expect(args).toContain('--pids-limit=256');
 
     // Mounts
-    expect(args).toContain('-v');
-    expect(args).toContain(`${workspacePath}:/src:ro`);
-    expect(args).toContain(`${rulesPath}:/rules:ro`);
+    expect(args).toContain('--mount');
+    expect(args).toContain(`type=bind,src=${workspacePath},dst=/src,readonly`);
+    expect(args).toContain(`type=bind,src=${rulesPath},dst=/rules,readonly`);
     expect(args).toContain('-w');
     expect(args).toContain('/src');
 
@@ -102,10 +103,32 @@ describe('Scanner Runner (Docker Stage 1 Isolation)', () => {
       commandArgs: ['semgrep', 'scan'],
     });
 
-    const hasRulesMount = args.some((a) => a.includes(':/rules:ro'));
+    const hasRulesMount = args.some((a) => a.includes('dst=/rules'));
     expect(hasRulesMount).toBe(false);
     expect(args).toContain('--network=none');
     expect(args).toContain('--read-only');
+  });
+
+  it('mounts only the scan subdirectory from the shared volume', () => {
+    const base = getWorkspaceBaseDir();
+    const options = {
+      containerName: 'saferepo-scan-123-semgrep',
+      workspaceVolume: 'testproject_saferepo_workspaces',
+      workspacePath: path.join(base, 'scan-123-random'),
+      image: 'saferepo-semgrep:1.100.0-rules1',
+      memoryLimit: '512m',
+      commandArgs: ['semgrep', 'scan'],
+    };
+
+    const args = buildStage1DockerArgs(options);
+    expect(args).toContain(
+      'type=volume,src=testproject_saferepo_workspaces,dst=/src,volume-subpath=scan-123-random,volume-nocopy,readonly'
+    );
+    expect(args.some((argument) => argument.includes('type=bind'))).toBe(false);
+    expect(() => buildStage1DockerArgs({ ...options, workspacePath: base })).toThrow('direct child');
+    expect(() => buildStage1DockerArgs({
+      ...options, workspacePath: path.join(base, '..', 'outside'),
+    })).toThrow('direct child');
   });
 
   it('instantiates custom error classes correctly', () => {
@@ -190,15 +213,34 @@ describe('Scanner Runner (Docker Stage 1 Isolation)', () => {
       expect(result.stdout).toContain('results');
     });
 
-    it('treats null exit code as 0', async () => {
-      const mockProc = createMockChildProcess();
-      mockSpawn.mockReturnValue(mockProc);
-
+    it('rejects signal-driven exits and terminates the scan container', async () => {
+      const runProc = createMockChildProcess();
+      const killProc = createMockChildProcess();
+      mockSpawn.mockReturnValueOnce(runProc).mockReturnValueOnce(killProc);
       const promise = runDockerScanner(baseOptions);
-      mockProc.emit('close', null);
+      runProc.emit('close', null);
+      killProc.emit('close', 0);
+      await expect(promise).rejects.toThrow('did not exit normally');
+    });
 
-      const result = await promise;
-      expect(result.exitCode).toBe(0);
+    it('cancels through AbortSignal and does not reuse application secrets in Docker CLI options', async () => {
+      const runProc = createMockChildProcess();
+      const killProc = createMockChildProcess();
+      const controller = new AbortController();
+      mockSpawn.mockReturnValueOnce(runProc).mockReturnValueOnce(killProc);
+      vi.stubEnv('GITHUB_CLIENT_SECRET', 'synthetic');
+      try {
+        const promise = runDockerScanner({ ...baseOptions, signal: controller.signal });
+        controller.abort();
+        killProc.emit('close', 0);
+        await expect(promise).rejects.toBeInstanceOf(ScannerTimeoutError);
+        expect(runProc.kill).toHaveBeenCalledWith('SIGKILL');
+        expect(mockSpawn.mock.calls[0]?.[2]).toEqual(expect.objectContaining({
+          env: expect.not.objectContaining({ GITHUB_CLIENT_SECRET: expect.anything() }),
+        }));
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('rejects with ScannerTimeoutError when timeout expires', async () => {

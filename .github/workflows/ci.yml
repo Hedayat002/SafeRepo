@@ -6,59 +6,88 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   ci:
-    name: Lint, Typecheck, Test, Build
+    name: Lint, Typecheck, Test, Audit, Build
     runs-on: ubuntu-latest
-
-    services:
-      mongodb:
-        image: mongo:7
-        env:
-          MONGO_INITDB_ROOT_USERNAME: admin
-          MONGO_INITDB_ROOT_PASSWORD: password
-        ports:
-          - 27017:27017
-
-    defaults:
-      run:
-        working-directory: apps/web
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: 24.19.0
+          persist-credentials: false
 
-      - name: Install dependencies
-        run: npm ci
-        working-directory: .
+      - name: Create a unique test project identity
+        run: printf 'COMPOSE_PROJECT_NAME=saferepo-test-%s\n' "$(tr -d - </proc/sys/kernel/random/uuid)" >> "$GITHUB_ENV"
+
+      - name: Validate production Compose templates
+        env:
+          CADDY_SITE_ADDRESS: example.invalid
+          SAFEREPO_INGRESS_TOKEN: '1111111111111111111111111111111111111111111111111111111111111111'
+          MONGODB_URI: mongodb://fixture:synthetic@mongo:27017/saferepo?authSource=saferepo
+          GITHUB_TOKEN_ACTIVE_KEY_ID: fixture
+          GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.prod.yml config --quiet
+          docker compose --env-file /dev/null -f docker-compose.prod.yml --profile embedded-mongo config --quiet
+
+      - name: Build isolated test images
+        id: images
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.test.yml config --quiet
+          docker compose --env-file /dev/null -f docker-compose.test.yml build
 
       - name: Run linter
-        run: npm run lint
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: docker run --rm --network none "${COMPOSE_PROJECT_NAME}-tests" npm run lint
 
       - name: Run TypeScript typecheck
-        run: npm run typecheck
-
-      - name: Run dependency audit
-        run: npm audit --omit=dev --audit-level=high
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: docker run --rm --network none "${COMPOSE_PROJECT_NAME}-tests" npm run typecheck
 
       - name: Run tests with coverage
-        run: npm run test:coverage
-        env:
-          NODE_ENV: test
-          MONGODB_URI: mongodb://admin:password@localhost:27017/saferepo_test?authSource=admin
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: |
+          docker compose --env-file /dev/null -f docker-compose.test.yml up -d --wait test-mongo
+          docker compose --env-file /dev/null -f docker-compose.test.yml run --rm --no-deps -T tests
+
+      - name: Run dependency audit
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: docker run --rm --workdir /app "${COMPOSE_PROJECT_NAME}-tests" npm audit --omit=dev --audit-level=high
 
       - name: Run production build
-        run: npm run build
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
+        run: |
+          docker run --rm \
+            -e MONGODB_URI=mongodb://127.0.0.1:1/build_placeholder \
+            -e GITHUB_APP_ID=ci-placeholder-app-id \
+            -e GITHUB_CLIENT_ID=ci-placeholder-client-id \
+            -e GITHUB_CLIENT_SECRET=ci-placeholder-client-secret \
+            -e SESSION_SECRET=ci-placeholder-session-secret-32-chars-long \
+            -e NEXT_PUBLIC_APP_URL=http://localhost:3000 \
+            -e ALLOWED_ORIGINS=http://localhost:3000 \
+            "${COMPOSE_PROJECT_NAME}-tests" npm run build
+
+      - name: Remove the disposable test stack
+        if: ${{ always() && env.COMPOSE_PROJECT_NAME != '' }}
+        run: docker compose --env-file /dev/null -f docker-compose.test.yml down
+
+  packaging:
+    name: Build production container images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Build web, worker, and egress images
         env:
-          MONGODB_URI: mongodb://localhost:27017/saferepo
-          GITHUB_APP_ID: ci-placeholder-app-id
-          GITHUB_CLIENT_ID: ci-placeholder-client-id
-          GITHUB_CLIENT_SECRET: ci-placeholder-client-secret
-          SESSION_SECRET: ci-placeholder-session-secret-32-chars-long
-          NEXT_PUBLIC_APP_URL: http://localhost:3000
-          ALLOWED_ORIGINS: http://localhost:3000
+          CADDY_SITE_ADDRESS: example.invalid
+          SAFEREPO_INGRESS_TOKEN: '1111111111111111111111111111111111111111111111111111111111111111'
+          MONGODB_URI: mongodb://fixture:synthetic@mongo:27017/saferepo?authSource=saferepo
+          GITHUB_TOKEN_ACTIVE_KEY_ID: fixture
+          GITHUB_TOKEN_ENCRYPTION_KEYS: 'fixture:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='
+        run: docker compose --env-file /dev/null -f docker-compose.prod.yml build web worker worker-egress

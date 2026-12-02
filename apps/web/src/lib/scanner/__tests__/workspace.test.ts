@@ -4,6 +4,8 @@ import path from 'path';
 import os from 'os';
 import {
   createWorkspace,
+  getWorkspaceBaseDir,
+  getTrivyCachePath,
   cleanupWorkspace,
   validateWorkspaceSymlinks,
   cleanupOrphanedWorkspaces,
@@ -71,14 +73,41 @@ describe('Workspace Manager', () => {
     }
   });
 
-  it('should cleanup orphaned workspaces older than max age', async () => {
-    const orphanId = `orphan-${Date.now()}`;
-    const orphanPath = await createWorkspace(orphanId);
+  it('rejects invalid workspace identifiers', async () => {
+    await expect(createWorkspace('../sibling')).rejects.toThrow('Invalid scan workspace identifier');
+  });
 
-    // Call cleanup with maxAgeMs = 0 (immediately expired)
-    const cleaned = await cleanupOrphanedWorkspaces(0);
+  it('keeps parallel attempts in separate directories and refuses to delete the workspace root', async () => {
+    createdPath = await createWorkspace(testScanId);
+    const secondPath = await createWorkspace(testScanId);
+    try {
+      expect(secondPath).not.toEqual(createdPath);
+      await cleanupWorkspace(getWorkspaceBaseDir());
+      await expect(fs.access(createdPath)).resolves.toBeUndefined();
+      await expect(fs.access(secondPath)).resolves.toBeUndefined();
+    } finally {
+      await cleanupWorkspace(secondPath);
+    }
+  });
+
+  it('rejects a broken symlink that points outside the workspace', async () => {
+    createdPath = await createWorkspace(testScanId);
+    await fs.symlink('../missing-file', path.join(createdPath, 'broken-link'));
+    await expect(validateWorkspaceSymlinks(createdPath)).rejects.toThrow('Malicious symlink escape');
+  });
+
+  it('should cleanup orphaned workspaces older than max age', async () => {
+    const orphanId = 'abcdef0123456789abcdef01';
+    const orphanPath = await createWorkspace(orphanId);
+    const cachePath = getTrivyCachePath(orphanPath);
+    await fs.mkdir(cachePath);
+    const past = new Date(Date.now() - 5000);
+    await fs.utimes(orphanPath, past, past);
+
+    const cleaned = await cleanupOrphanedWorkspaces(1000);
     expect(cleaned).toBeGreaterThanOrEqual(1);
 
     await expect(fs.access(orphanPath)).rejects.toThrow();
+    await expect(fs.access(cachePath)).rejects.toThrow();
   });
 });

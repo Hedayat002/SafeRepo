@@ -317,7 +317,7 @@ export interface ScannerSuccessResult<T = unknown> extends BaseScannerResult {
 
 export interface ScannerUnavailableResult extends BaseScannerResult {
   status: 'unavailable';
-  scanner: 'trivy' | 'gitleaks';
+  scanner: 'trivy' | 'gitleaks' | 'osv';
   reason: string;
 }
 

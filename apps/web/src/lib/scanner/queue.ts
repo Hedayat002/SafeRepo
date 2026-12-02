@@ -56,6 +56,7 @@ function generateWorkerId(): string {
 
 export interface EnqueueScanJobInput {
   userId: string | import('mongoose').Types.ObjectId;
+  credentialSessionId?: string;
   repositoryOwner: string;
   repositoryName: string;
   repositoryUrl: string;
@@ -69,6 +70,7 @@ export interface EnqueueScanJobInput {
 export async function enqueueScanJob(input: EnqueueScanJobInput): Promise<IScan> {
   const scan = await Scan.create({
     userId: input.userId,
+    credentialSessionId: input.credentialSessionId,
     repositoryOwner: input.repositoryOwner,
     repositoryName: input.repositoryName,
     repositoryUrl: input.repositoryUrl,
@@ -97,7 +99,7 @@ export async function claimNextScanJob(workerId: string): Promise<IScan | null> 
       },
     },
     { sort: { createdAt: 1 }, returnDocument: 'after' }
-  );
+  ).select('+credentialSessionId');
   return scan as unknown as IScan | null;
 }
 
@@ -213,6 +215,7 @@ export async function transitionScanStatus(
       _id: scanId,
       workerId,
       status: fromStatus,
+      cancelRequested: { $ne: true },
     } as Record<string, unknown>,
     { $set: update },
     { returnDocument: 'after' }
@@ -353,13 +356,17 @@ export function createScanWorker(
   let isShuttingDown = false;
   let isStarted = false;
   let activeScans = 0;
+  let claimInProgress = false;
   let pollTimer: NodeJS.Timeout | null = null;
   let reconcileTimer: NodeJS.Timeout | null = null;
   let retentionTimer: NodeJS.Timeout | null = null;
   const heartbeatTimers = new Map<string, NodeJS.Timeout>();
 
   function startHeartbeat(scanId: string, abortController?: AbortController): void {
+    let checking = false;
     const timer = setInterval(async () => {
+      if (checking) return;
+      checking = true;
       try {
         // Check for cancellation requested by user
         const wasCancelled = await checkAndHandleScanCancellation(scanId, workerId);
@@ -373,10 +380,13 @@ export function createScanWorker(
         const success = await updateScanHeartbeat(scanId, workerId);
         if (!success) {
           logger.warn({ scanId, workerId }, 'Heartbeat update failed — lease lost');
+          abortController?.abort();
           stopHeartbeat(scanId);
         }
       } catch (err) {
         logger.warn({ scanId, err }, 'Heartbeat update error');
+      } finally {
+        checking = false;
       }
     }, config.heartbeatIntervalMs);
     timer.unref();
@@ -393,8 +403,8 @@ export function createScanWorker(
   }
 
   async function pollAndClaim(): Promise<void> {
-    if (isShuttingDown) return;
-    if (activeScans >= config.maxConcurrentScans) return;
+    if (isShuttingDown || claimInProgress || activeScans >= config.maxConcurrentScans) return;
+    claimInProgress = true;
 
     try {
       const scan = await claimNextScanJob(workerId);
@@ -434,6 +444,8 @@ export function createScanWorker(
         { err: err instanceof Error ? err.message : String(err) },
         'Error during poll/claim cycle'
       );
+    } finally {
+      claimInProgress = false;
     }
   }
 

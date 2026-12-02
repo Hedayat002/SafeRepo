@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
 import type { Connection } from 'mongoose';
 
 export function assertDockerTestRuntime(
@@ -12,20 +11,41 @@ export function assertDockerTestRuntime(
   }
 }
 
-export const TEST_MONGO_HOST = 'test-mongo';
-export function createTestTarget(id = randomUUID()): { name: string; uri: string } {
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id)) {
-    throw new Error('Invalid test database identity');
+const TEST_MONGO_HOST = 'test-mongo';
+const TEST_MONGO_USER = 'saferepo-test';
+
+export function createTestTarget(project: string | undefined, ambientUri: string | undefined) {
+  if (ambientUri !== undefined) {
+    throw new Error('Refusing ambient MONGODB_URI in the test runner');
   }
-  const name = 'saferepo_test_' + id.replace(/-/g, '');
-  // These are deliberately test-only credentials for the isolated tmpfs service.
-  return { name, uri: 'mongodb://saferepo-test:disposable-test-only@test-mongo:27017/' +
-    name + '?authSource=admin&directConnection=true' };
+
+  const match = /^saferepo-test-([a-f0-9]{32})$/.exec(project ?? '');
+  if (!match) {
+    throw new Error('Tests require a fresh saferepo-test Compose project name');
+  }
+
+  const [, id] = match;
+  const name = `saferepo_test_${id}`;
+  return {
+    name,
+    uri: `mongodb://${TEST_MONGO_USER}:disposable-${id}@${TEST_MONGO_HOST}:27017/${name}?directConnection=true`,
+  };
 }
 
 export function assertFreshConnection(connection: Connection): void {
   if (connection.readyState !== 0) {
     throw new Error('Refusing to reuse an existing MongoDB connection in tests');
+  }
+}
+
+export async function assertAuthenticatedIdentity(connection: Connection, name: string): Promise<void> {
+  const status = await connection.db?.command({ connectionStatus: 1 });
+  const { authenticatedUsers, authenticatedUserRoles } = status?.authInfo ?? {};
+  if (!Array.isArray(authenticatedUsers) || authenticatedUsers.length !== 1 ||
+      authenticatedUsers[0]?.user !== TEST_MONGO_USER || authenticatedUsers[0]?.db !== name ||
+      !Array.isArray(authenticatedUserRoles) || authenticatedUserRoles.length !== 1 ||
+      authenticatedUserRoles[0]?.role !== 'readWrite' || authenticatedUserRoles[0]?.db !== name) {
+    throw new Error('MongoDB test credentials are not restricted to the disposable test database');
   }
 }
 

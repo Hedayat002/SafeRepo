@@ -1,3 +1,4 @@
+import { createTestSession } from '@/test/session-fixture';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { User, type IUser } from '@/models/user';
@@ -7,6 +8,7 @@ import { POST as createScanHandler, GET as listScansHandler } from '@/app/api/v1
 import { GET as getScanHandler } from '@/app/api/v1/scans/[id]/route';
 import * as sessionModule from '@/lib/session';
 import * as githubModule from '@/lib/github';
+import { _resetStore, RATE_LIMITS } from '@/lib/rate-limit';
 import type { GitHubRepository, ScanResponseData } from '@/types';
 
 describe('Scans API Routes', () => {
@@ -19,9 +21,10 @@ describe('Scans API Routes', () => {
     await Session.deleteMany({});
     await Scan.deleteMany({});
     vi.restoreAllMocks();
+    _resetStore();
 
     user1 = await User.create({ githubId: 'scan-user-1', username: 'scanuser1' });
-    session1 = await Session.create({
+    session1 = await createTestSession({
       sessionId: 'scan-sess-1',
       userId: user1._id,
       githubAccessToken: 'token_user_1',
@@ -29,7 +32,7 @@ describe('Scans API Routes', () => {
     });
 
     user2 = await User.create({ githubId: 'scan-user-2', username: 'scanuser2' });
-    await Session.create({
+    await createTestSession({
       sessionId: 'scan-sess-2',
       userId: user2._id,
       githubAccessToken: 'token_user_2',
@@ -38,11 +41,34 @@ describe('Scans API Routes', () => {
   });
 
   describe('POST /api/v1/scans', () => {
+    it('uses distinct budgets per authenticated user', async () => {
+      const session2 = await Session.findOne({ userId: user2._id }).orFail();
+      const sessionCookie = vi.spyOn(sessionModule, 'getSessionIdFromCookies');
+      sessionCookie.mockResolvedValue(session1.sessionId);
+      const send = (clientAddress: string) => createScanHandler(new NextRequest(
+        'http://localhost:3000/api/v1/scans',
+        {
+          method: 'POST',
+          headers: { origin: 'http://localhost:3000', 'x-forwarded-for': clientAddress },
+          body: JSON.stringify({}),
+        }
+      ));
+
+      for (let sent = 0; sent < RATE_LIMITS.scans.maxRequests; sent += 1) {
+        expect((await send('192.0.2.1')).status).toBe(400);
+      }
+      expect((await send('192.0.2.2')).status).toBe(429);
+
+      sessionCookie.mockResolvedValue(session2.sessionId);
+      expect((await send('192.0.2.2')).status).toBe(400);
+    });
+
     it('should return 401 when unauthenticated', async () => {
       vi.spyOn(sessionModule, 'getSessionIdFromCookies').mockResolvedValue(undefined);
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
         body: JSON.stringify({ repositoryOwner: 'org', repositoryName: 'repo' }),
       });
 
@@ -55,6 +81,7 @@ describe('Scans API Routes', () => {
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
         body: JSON.stringify({ repositoryOwner: '' }),
       });
 
@@ -71,6 +98,7 @@ describe('Scans API Routes', () => {
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
         body: JSON.stringify({ repositoryOwner: 'unknown', repositoryName: 'repo' }),
       });
 
@@ -103,6 +131,7 @@ describe('Scans API Routes', () => {
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
         body: JSON.stringify({ repositoryOwner: 'org', repositoryName: 'huge-repo' }),
       });
 
@@ -113,14 +142,14 @@ describe('Scans API Routes', () => {
       expect(json.error.message).toMatch(/exceeds maximum allowed size/);
     });
 
-    it('should create scan and return 201 when valid', async () => {
+    it.each([false, true])('queues the repository with private=%s without exposing credentials', async (isPrivate) => {
       vi.spyOn(sessionModule, 'getSessionIdFromCookies').mockResolvedValue(session1.sessionId);
       vi.spyOn(githubModule, 'getRepo').mockResolvedValue({
         id: 456,
         name: 'good-repo',
         full_name: 'org/good-repo',
         owner: { login: 'org', avatar_url: '' },
-        private: false,
+        private: isPrivate,
         html_url: 'https://github.com/org/good-repo',
         description: 'valid repo',
         fork: false,
@@ -137,6 +166,7 @@ describe('Scans API Routes', () => {
 
       const request = new NextRequest('http://localhost:3000/api/v1/scans', {
         method: 'POST',
+        headers: { origin: 'http://localhost:3000' },
         body: JSON.stringify({ repositoryOwner: 'org', repositoryName: 'good-repo' }),
       });
 
@@ -147,12 +177,14 @@ describe('Scans API Routes', () => {
       expect(json.data.id).toBeDefined();
       expect(json.data.status).toBe('queued');
       expect(json.data.repositoryName).toBe('good-repo');
+      expect(json.data.credentialSessionId).toBeUndefined();
 
       // Verify created in DB with queued status for worker pickup
-      const dbScan = await Scan.findById(json.data.id);
+      const dbScan = await Scan.findById(json.data.id).select('+credentialSessionId');
       expect(dbScan).not.toBeNull();
       expect(dbScan?.userId.toString()).toBe(user1._id.toString());
       expect(dbScan?.status).toBe('queued');
+      expect(dbScan?.credentialSessionId?.toString()).toBe(isPrivate ? session1._id.toString() : undefined);
     });
   });
 

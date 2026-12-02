@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 import { Session } from '@/models/session';
 import { User } from '@/models/user';
 
+const FIXTURE_CIPHERTEXT = 'v1.fixture.0123456789abcdef.0123456789abcdefghijkl.payload';
+
 describe('Session Model', () => {
   let userId: mongoose.Types.ObjectId;
 
@@ -17,13 +19,13 @@ describe('Session Model', () => {
     const session = await Session.create({
       sessionId: 'test-session-id',
       userId,
-      githubAccessToken: 'ghu_testtoken123',
+      githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       expiresAt: new Date(Date.now() + 86400000),
     });
 
     expect(session.sessionId).toBe('test-session-id');
     expect(session.userId.toString()).toBe(userId.toString());
-    expect(session.githubAccessToken).toBe('ghu_testtoken123');
+    expect(session.githubAccessTokenCiphertext).toBe(FIXTURE_CIPHERTEXT);
     expect(session.expiresAt).toBeInstanceOf(Date);
     expect(session.createdAt).toBeInstanceOf(Date);
   });
@@ -32,7 +34,7 @@ describe('Session Model', () => {
     await Session.create({
       sessionId: 'unique-session',
       userId,
-      githubAccessToken: 'token1',
+      githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       expiresAt: new Date(Date.now() + 86400000),
     });
 
@@ -40,7 +42,7 @@ describe('Session Model', () => {
       Session.create({
         sessionId: 'unique-session',
         userId,
-        githubAccessToken: 'token2',
+        githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
         expiresAt: new Date(Date.now() + 86400000),
       })
     ).rejects.toThrow();
@@ -50,7 +52,7 @@ describe('Session Model', () => {
     await expect(
       Session.create({
         userId,
-        githubAccessToken: 'token',
+        githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
         expiresAt: new Date(Date.now() + 86400000),
       })
     ).rejects.toThrow();
@@ -60,13 +62,13 @@ describe('Session Model', () => {
     await expect(
       Session.create({
         sessionId: 'no-user',
-        githubAccessToken: 'token',
+        githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
         expiresAt: new Date(Date.now() + 86400000),
       })
     ).rejects.toThrow();
   });
 
-  it('should require githubAccessToken', async () => {
+  it('should require githubAccessTokenCiphertext', async () => {
     await expect(
       Session.create({
         sessionId: 'no-token',
@@ -81,7 +83,7 @@ describe('Session Model', () => {
       Session.create({
         sessionId: 'no-expiry',
         userId,
-        githubAccessToken: 'token',
+        githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       })
     ).rejects.toThrow();
   });
@@ -90,26 +92,27 @@ describe('Session Model', () => {
     await Session.create({
       sessionId: 'findable-session',
       userId,
-      githubAccessToken: 'token',
+      githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       expiresAt: new Date(Date.now() + 86400000),
     });
 
     const found = await Session.findOne({ sessionId: 'findable-session' });
     expect(found).not.toBeNull();
     expect(found?.userId.toString()).toBe(userId.toString());
+    expect(found?.githubAccessTokenCiphertext).toBeUndefined();
   });
 
   it('should find all sessions by userId', async () => {
     await Session.create({
       sessionId: 'sess-1',
       userId,
-      githubAccessToken: 'token1',
+      githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       expiresAt: new Date(Date.now() + 86400000),
     });
     await Session.create({
       sessionId: 'sess-2',
       userId,
-      githubAccessToken: 'token2',
+      githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       expiresAt: new Date(Date.now() + 86400000),
     });
 
@@ -121,7 +124,7 @@ describe('Session Model', () => {
     await Session.create({
       sessionId: 'delete-me',
       userId,
-      githubAccessToken: 'token',
+      githubAccessTokenCiphertext: FIXTURE_CIPHERTEXT,
       expiresAt: new Date(Date.now() + 86400000),
     });
 

@@ -1,3 +1,6 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { z } from 'zod';
 import { runDockerScanner, ScannerTimeoutError, OutputSizeExceededError } from './runner';
 import type { GitleaksRawFinding, ScannerResult } from '@/types';
 import type { NormalizedFindingInput } from './normalizer';
@@ -11,10 +14,24 @@ export interface ExecuteGitleaksScanOptions {
   workspacePath: string;
   image?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   memoryLimit?: string;
 }
 
 export type GitleaksScannerResult = ScannerResult<NormalizedFindingInput>;
+
+const LEAKS_FOUND_EXIT_CODE = 42;
+const findingSchema = z.object({
+  RuleID: z.string().min(1),
+  File: z.string().min(1),
+  StartLine: z.number().int().positive(),
+  EndLine: z.number().int().optional(),
+  StartColumn: z.number().int().optional(),
+  EndColumn: z.number().int().optional(),
+  Entropy: z.number().optional(),
+  Description: z.string().optional(),
+  Tags: z.array(z.string()).optional(),
+});
 
 /**
  * Builds deterministic command arguments for Gitleaks inside the container.
@@ -29,6 +46,9 @@ export function buildGitleaksCommandArgs(): string[] {
     '--report-path',
     '-',
     '--redact',
+    '--ignore-gitleaks-allow',
+    '--exit-code',
+    String(LEAKS_FOUND_EXIT_CODE),
     '--no-banner',
     '--no-color',
   ];
@@ -39,27 +59,25 @@ export function buildGitleaksCommandArgs(): string[] {
  *
  * Security Invariants:
  * - Parsed in-memory; raw stdout is never persisted or logged.
- * - If output is empty (e.g. clean exit 0), returns empty array.
+ * - Null findings are the scanner's valid encoding of an empty result.
  * - Throws sanitized Error if JSON is malformed (never echoes raw output in error message).
  */
 export function parseGitleaksJsonOutput(stdout: string): GitleaksRawFinding[] {
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    return [];
-  }
-
   let parsed: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(stdout);
   } catch {
     throw new Error('Failed to parse Gitleaks output: Invalid JSON structure');
   }
 
+  if (parsed === null) return [];
   if (!Array.isArray(parsed)) {
     throw new Error('Failed to parse Gitleaks output: Expected JSON array');
   }
 
-  return parsed as GitleaksRawFinding[];
+  const result = z.array(findingSchema).safeParse(parsed);
+  if (!result.success) throw new Error('Failed to parse Gitleaks output: Invalid finding');
+  return result.data;
 }
 
 /**
@@ -69,15 +87,15 @@ export function parseGitleaksJsonOutput(stdout: string): GitleaksRawFinding[] {
  * - Process-boundary native secret redaction via `--redact`.
  * - `--network=none` (strictly zero network access).
  * - `--read-only` root filesystem.
- * - `--tmpfs /tmp:rw,noexec,nosuid,size=64m`.
+ * - `--tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m`.
  * - Dropped capabilities (`--cap-drop=ALL`) and unprivileged user `1000:1000`.
  * - Resource limits (`--cpus=1`, `--memory=512m`, `--pids-limit=256`, 10MB stdout limit).
  * - Hard timeout with automatic container termination (`docker kill` + SIGKILL).
  * - Sensitive raw output protection: raw stdout and stderr are NEVER logged or exposed in exceptions.
  * - Exit-code semantics:
  *     - Exit 0: Clean scan (success, 0 findings)
- *     - Exit 1: Finding-positive scan (success, findings detected & parsed)
- *     - Exit >1: Operational or configuration failure
+ *     - Exit 42: Finding-positive scan
+ *     - Other exits: Operational or configuration failure
  */
 export async function executeGitleaksScan(
   options: ExecuteGitleaksScanOptions
@@ -88,6 +106,7 @@ export async function executeGitleaksScan(
     workspacePath,
     image = env.GITLEAKS_IMAGE,
     timeoutMs = env.GITLEAKS_TIMEOUT_MS,
+    signal,
     memoryLimit = env.GITLEAKS_MEMORY_LIMIT,
   } = options;
 
@@ -101,6 +120,22 @@ export async function executeGitleaksScan(
   const commandArgs = buildGitleaksCommandArgs();
 
   try {
+    // Gitleaks 8.24 automatically reads these files from the target. A
+    // repository-controlled policy can suppress findings, so surface an
+    // unavailable scan until an isolated scanner configuration can ignore it.
+    for (const filename of ['.gitleaks.toml', '.gitleaksignore']) {
+      try {
+        await fs.lstat(path.join(workspacePath, filename));
+        return {
+          status: 'unavailable',
+          scanner: 'gitleaks',
+          reason: 'Repository-local Gitleaks configuration can suppress findings',
+        };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      }
+    }
+
     const runnerResult = await runDockerScanner({
       scanId,
       scannerName: 'gitleaks',
@@ -108,8 +143,9 @@ export async function executeGitleaksScan(
       image,
       commandArgs,
       timeoutMs,
+      signal,
       memoryLimit,
-      homeTmpfs: '/home/gitleaks:rw,noexec,nosuid,size=32m,uid=1000,gid=1000',
+      homeTmpfs: '/home/gitleaks:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000',
       extraEnv: {
         HOME: '/tmp',
       },
@@ -118,13 +154,13 @@ export async function executeGitleaksScan(
     const durationMs = runnerResult.durationMs ?? Date.now() - startTime;
     const exitCode = runnerResult.exitCode;
 
-    // Exit code semantics:
-    // 0 = clean scan (no secrets found)
-    // 1 = findings detected (successful scan with leaks)
-    if (exitCode === 0 || exitCode === 1) {
+    if (exitCode === 0 || exitCode === LEAKS_FOUND_EXIT_CODE) {
       let rawFindings: GitleaksRawFinding[] = [];
       try {
         rawFindings = parseGitleaksJsonOutput(runnerResult.stdout);
+        if ((rawFindings.length > 0) !== (exitCode === LEAKS_FOUND_EXIT_CODE)) {
+          throw new Error('Gitleaks report does not match its exit status');
+        }
       } catch (parseErr) {
         logger.error(
           { scanId, scanner: 'gitleaks', exitCode },
@@ -165,7 +201,6 @@ export async function executeGitleaksScan(
       };
     }
 
-    // Exit code > 1 indicates a fatal runtime, configuration, or CLI error
     logger.warn(
       { scanId, scanner: 'gitleaks', exitCode, durationMs },
       'Gitleaks scanner exited with fatal non-zero code'
@@ -206,18 +241,12 @@ export async function executeGitleaksScan(
       };
     }
 
-    const errorMessage =
-      err instanceof Error ? err.message : 'Unknown Gitleaks execution failure';
-
-    logger.error(
-      { scanId, scanner: 'gitleaks', error: errorMessage },
-      'Gitleaks scanner encountered unexpected execution error'
-    );
+    logger.error({ scanId, scanner: 'gitleaks' }, 'Gitleaks scanner could not execute');
 
     return {
       status: 'failed',
       scanner: 'gitleaks',
-      error: errorMessage,
+      error: 'Gitleaks scanner could not execute',
       durationMs,
     };
   }
