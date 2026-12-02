@@ -285,6 +285,26 @@ pytest
   });
 
   describe('Polyglot Repositories', () => {
+    it('keeps supported coordinates and reports separate manifests with incomplete coverage', async () => {
+      await fs.writeFile(path.join(tempDir, 'package.json'), '{}');
+      await fs.writeFile(path.join(tempDir, 'package-lock.json'), JSON.stringify({
+        lockfileVersion: 3,
+        packages: { 'node_modules/fixture': { version: '1.0.0' } },
+      }));
+      await fs.writeFile(path.join(tempDir, 'poetry.lock'), '# unsupported by the OSV parser\n');
+      await fs.writeFile(path.join(tempDir, 'Pipfile.lock'), '{ invalid json');
+
+      const result = await detectEcosystems(tempDir);
+
+      expect(result.coordinates).toEqual([{
+        name: 'fixture',
+        version: '1.0.0',
+        ecosystem: 'npm',
+        manifestPath: 'package-lock.json',
+      }]);
+      expect(result.osvCoverageGaps?.sort()).toEqual(['Pipfile.lock', 'poetry.lock']);
+    });
+
     it('detects both Node.js and Python ecosystems and extracts coordinates for both', async () => {
       const packageLock = JSON.stringify({
         lockfileVersion: 2,
@@ -301,6 +321,7 @@ pytest
       expect(result.hasNode).toBe(true);
       expect(result.hasPython).toBe(true);
       expect(result.coordinates).toHaveLength(2);
+      expect(result.osvCoverageGaps).toBeUndefined();
       expect(result.coordinates).toContainEqual({
         name: 'react',
         version: '18.2.0',

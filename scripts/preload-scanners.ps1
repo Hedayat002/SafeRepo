@@ -3,7 +3,7 @@
 #
 # Preloads and verifies the pinned container images required by SafeRepo's
 # multi-scanner analysis pipeline:
-#   1. semgrep/semgrep:1.100.0 (SAST)
+#   1. saferepo-semgrep:1.100.0-rules1 (SAST)
 #   2. aquasec/trivy:0.59.1    (SCA / Vulnerabilities)
 #   3. zricethezav/gitleaks:v8.24.0 (Secret Detection)
 #
@@ -20,10 +20,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # Pinned scanner image registry references
 $ScannerImages = @(
-    "semgrep/semgrep:1.100.0",
+    "saferepo-semgrep:1.100.0-rules1",
     "aquasec/trivy:0.59.1",
     "zricethezav/gitleaks:v8.24.0"
 )
@@ -75,14 +76,19 @@ foreach ($image in $ScannerImages) {
         $imageExists = $false
     }
 
-    if ($imageExists -and (-not $ForcePull)) {
+    if ($image -ne 'saferepo-semgrep:1.100.0-rules1' -and $imageExists -and (-not $ForcePull)) {
         Write-Host "  [INFO] Image already present in local Docker cache." -ForegroundColor Gray
     }
     else {
         Write-Host "  [PULL] Pulling exact pinned tag..." -ForegroundColor Cyan
-        & docker pull $image
+        if ($image -eq 'saferepo-semgrep:1.100.0-rules1') {
+            & docker build --file (Join-Path $RootDir 'apps/web/Dockerfile.semgrep') --tag $image $RootDir
+        }
+        else {
+            & docker pull $image
+        }
         if ($LASTEXITCODE -ne 0) {
-            Write-Host "  [FAIL] Failed to pull $image" -ForegroundColor Red
+            Write-Host "  [FAIL] Failed to prepare $image" -ForegroundColor Red
             $failedCount++
             continue
         }

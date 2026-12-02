@@ -1,5 +1,9 @@
 # Open Questions
 
+## Post-merge checkpoint, 2026-12-02
+
+PR #1 was accepted and merged at `4d39aac7f33e122239ebc52dbda394bf68d1846a`. The merged tree matches the last recovery commit `a49403f`. The main-branch Docker workflow passed all three jobs. Phase 10 Step 1 is complete. Step 2 is in readiness validation and requires separate approval before host provisioning. See the [post-merge report and readiness checklist](../docs/BETA/POST_MERGE_READINESS.md).
+
 ### 2026-12-02 — Security recovery
 
 Recovery release gates include private repository validation with a designated fixture, payload-level Docker API admission, and an approved migration for existing embedded MongoDB volumes. See [the recovery tracker](../docs/SECURITY_RECOVERY.md).

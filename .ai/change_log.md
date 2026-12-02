@@ -1,5 +1,9 @@
 # Change Log
 
+## Post-merge checkpoint, 2026-12-02
+
+PR #1 was accepted and merged at `4d39aac7f33e122239ebc52dbda394bf68d1846a`. The merged tree matches the last recovery commit `a49403f`. The main-branch Docker workflow passed all three jobs. Phase 10 Step 1 is complete. Step 2 is in readiness validation and requires separate approval before host provisioning. See the [post-merge report and readiness checklist](../docs/BETA/POST_MERGE_READINESS.md).
+
 ### 2026-12-02 — Security recovery
 
 The recovery branch adds Docker-only test isolation, credential and request hardening, and scanner correctness work. Verification evidence is recorded in [the recovery tracker](../docs/SECURITY_RECOVERY.md).

@@ -164,6 +164,8 @@ services:
     image: saferepo-worker:0.9.0
     container_name: saferepo-worker
     restart: unless-stopped
+    stop_grace_period: 45s
+    init: true
     networks:
       - backend-net
       - worker-proxy-net

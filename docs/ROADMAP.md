@@ -4,6 +4,8 @@
 
 ## Overview
 
+**Current checkpoint, 2026-12-02.** PR #1 was accepted and merged. Phase 10 Step 1 is complete. Step 2 host provisioning awaits approval. See the [post-merge readiness report](BETA/POST_MERGE_READINESS.md).
+
 The [security recovery tracker](SECURITY_RECOVERY.md) records current remediation and validation independently of the product milestones below. Phase 10 host provisioning and cohort execution require separate review after recovery.
 
 | Phase | Goal | Status |
