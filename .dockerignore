@@ -2,6 +2,9 @@ node_modules
 .next
 coverage
 .git
-.env*.local
+.env
+.env.*
+**/.env
+**/.env.*
 *.log
 .ai
